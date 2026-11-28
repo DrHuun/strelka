@@ -16,6 +16,7 @@ struct FIGHTGAME_API FFightMoveLibrary
 	FString Style;
 	FString Archetype;
 	int32 Difficulty = 1;
+	FString Model = TEXT("Male");
 
 	FFightMoveLibrary() { ResetSet(); }
 

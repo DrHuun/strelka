@@ -853,7 +853,7 @@ void AFightGameMode::ApplyCostumes()
 		Applied[0] = FighterChoice[I];
 		Applied[1] = OutfitChoice[I];
 		Applied[2] = ColorChoice[I];
-		Fighters[I]->SetCostume(Lib(I).FighterId, OutfitChoice[I], ColorChoice[I]);
+		Fighters[I]->SetCostume(Lib(I).FighterId, Lib(I).Model, OutfitChoice[I], ColorChoice[I]);
 	}
 }
 

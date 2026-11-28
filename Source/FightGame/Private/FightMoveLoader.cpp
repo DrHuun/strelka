@@ -228,6 +228,7 @@ bool FFightRoster::Load(TArray<FString>& OutErrors)
 		Lib.Style = Row.Style;
 		Lib.Archetype = Row.Archetype;
 		Lib.Difficulty = Row.Difficulty;
+		if (!Row.Model.IsEmpty()) Lib.Model = Row.Model;
 		Lib.Set.DamageTakenPct = Row.DamageTakenPct;
 		Lib.Set.WalkFwd = Row.WalkFwd;
 		Lib.Set.WalkBack = Row.WalkBack;
