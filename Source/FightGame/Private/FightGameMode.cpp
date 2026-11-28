@@ -36,10 +36,20 @@ namespace
 	const int32 kRoundSeconds = 60;
 	const int32 kRoundsToWin = 2;
 
+	// Профили имитатора сети: задержка в одну сторону (кадры), джиттер, потери (десятые доли процента), задержка ввода.
+	struct FNetPreset { const TCHAR* Name; int32 Delay; int32 Jitter; int32 LossPermille; int32 InputDelay; };
+	const FNetPreset kNetPresets[] = {
+		{ TEXT("пинг 0, без потерь"),        0, 0,  0, 0 },
+		{ TEXT("пинг 100 мс, потери 1%"),    3, 1, 10, 2 },
+		{ TEXT("пинг 200 мс, потери 5%"),    6, 3, 50, 3 },
+	};
+
 	const TCHAR* StateName(int32 State)
 	{
 		switch (State)
 		{
+		case Fc::St_Run:       return TEXT("бег");
+		case Fc::St_Sidewalk:  return TEXT("сайдвок");
 		case Fc::St_Idle:      return TEXT("стоит");
 		case Fc::St_Crouch:    return TEXT("сидит");
 		case Fc::St_Dash:      return TEXT("рывок");
@@ -71,6 +81,8 @@ namespace
 		case Fc::Hr_Counter:    return TEXT("КОНТРХИТ");
 		case Fc::Hr_Throw:      return TEXT("бросок");
 		case Fc::Hr_ThrowBreak: return TEXT("вырыв");
+		case Fc::Hr_Parry:      return TEXT("ПАРИРОВАН");
+		case Fc::Hr_Armor:      return TEXT("попадание в броню");
 		default:                return TEXT("мимо");
 		}
 	}
@@ -134,6 +146,7 @@ void AFightGameMode::BeginPlay()
 	bDemo = FParse::Param(FCommandLine::Get(), TEXT("FightDemo"));
 	DemoStartTime = FPlatformTime::Seconds();
 	if (bDemo && Roster.Fighters.Num() > 1) FighterChoice[1] = 1;
+	bNet = FParse::Param(FCommandLine::Get(), TEXT("FightNet")); // сразу включить имитатор сети с откатом
 
 	ResetMatch();
 
@@ -262,11 +275,59 @@ void AFightGameMode::ResetMatch(bool bAtWall)
 {
 	// Тренировка: без таймера, раунды бесконечные. Бой: 60 секунд, до 2 побед (раздел 5 ТЗ).
 	Fc::InitMatch(State, Fc::kStartDistance, bVersus ? kRoundSeconds : 0, bVersus ? kRoundsToWin : 0, bAtWall ? kWallResetOffsetMm : 0);
+	if (bNet)
+	{
+		// Сетевой режим: состояние живёт в двух сессиях отката, на экран идёт копия от клиента 0.
+		const Fc::MatchData Data = MakeData();
+		for (int32 I = 0; I < 2; ++I)
+		{
+			if (!NetPeer[I]) NetPeer[I] = MakeUnique<Fc::RollbackSession>();
+			NetPeer[I]->Init(Data, I, kNetPresets[NetProfile].InputDelay, Fc::kStartDistance, bVersus ? kRoundSeconds : 0, bVersus ? kRoundsToWin : 0);
+			NetWire[I].Reset(0x5EED0000u + (uint32)I);
+		}
+		ApplyNetProfile();
+		NetTick = 0;
+		Fc::LoadState(State, NetPeer[0]->Current());
+	}
 	MatchOverFrames = 0;
 	SeenEvents = 0;
+	PrevKurazh[0] = PrevKurazh[1] = 0;
+	PrevMoveStart[0] = PrevMoveStart[1] = -1;
 	LastUse[0] = FLastUse();
 	LastUse[1] = FLastUse();
 	if (TapeMode == ETape::Playing) { TapeCursor = 0; TapeGap = 0; }
+}
+
+void AFightGameMode::ApplyNetProfile()
+{
+	const FNetPreset& P = kNetPresets[NetProfile];
+	for (FFightNetSim& Wire : NetWire)
+	{
+		Wire.DelayFrames = P.Delay;
+		Wire.JitterFrames = P.Jitter;
+		Wire.LossPermille = P.LossPermille;
+	}
+}
+
+// Один тик двух клиентов: принять пакеты, посчитать кадр (с откатом, если надо), отправить пакеты.
+void AFightGameMode::StepNetwork(uint32 In0, uint32 In1)
+{
+	const uint32 In[2] = { In0, In1 };
+	for (int32 I = 0; I < 2; ++I)
+	{
+		NetWire[1 - I].Deliver(NetTick, [this, I](const Fc::RbPacket& Packet) { NetPeer[I]->Receive(Packet); });
+	}
+	for (int32 I = 0; I < 2; ++I)
+	{
+		NetPeer[I]->Advance(In[I]); // false — клиент ждёт соперника; ввод этого тика пропадает
+		Fc::RbPacket Packet;
+		NetPeer[I]->BuildPacket(Packet);
+		NetWire[I].Send(NetTick, Packet);
+	}
+	++NetTick;
+
+	// Отображение читает состояние клиента 0 — предсказанное, оно может «передумать» после отката.
+	Fc::LoadState(State, NetPeer[0]->Current());
 }
 
 // ---------------------------------------------------------------------------- кадр
@@ -344,6 +405,16 @@ void AFightGameMode::HandleTrainingKeys()
 		bVersus = !bVersus;
 		ResetMatch(false);
 	}
+	if (Key(EKeys::Hyphen))
+	{
+		bNet = !bNet;
+		ResetMatch(false);
+	}
+	if (Key(EKeys::Equals))
+	{
+		NetProfile = (NetProfile + 1) % (int32)UE_ARRAY_COUNT(kNetPresets);
+		if (bNet) ResetMatch(false); // задержка ввода задаётся при старте сессии
+	}
 	if (Key(EKeys::Zero) && Roster.Fighters.Num() > 1)
 	{
 		// перебор пар: игрок 2 меняется каждый раз, игрок 1 — когда игрок 2 прошёл круг
@@ -366,7 +437,8 @@ void AFightGameMode::StepSimulation()
 	}
 
 	// --- манекен (игрок 2 справа: его «назад» — вправо по экрану) ---
-	State.F[1].NoGuard = (DummyMode == 1 || bDemo) ? 1 : 0;
+	// В сетевом режиме состояние принадлежит сессиям отката — напрямую его не правим.
+	if (!bNet) State.F[1].NoGuard = (DummyMode == 1 || bDemo) ? 1 : 0;
 	if (TapeMode == ETape::Recording)
 	{
 		// Во время записи игрок 1 управляет манекеном со своего устройства, сам стоит.
@@ -398,7 +470,8 @@ void AFightGameMode::StepSimulation()
 		In1 |= (DummyBreakMode == 1) ? (uint32)Fc::In_1 : (DummyBreakMode == 2 ? (uint32)Fc::In_2 : (uint32)(Fc::In_1 | Fc::In_2));
 	}
 
-	Fc::Step(State, MakeData(), In0, In1);
+	if (bNet) StepNetwork(In0, In1);
+	else Fc::Step(State, MakeData(), In0, In1);
 	ObserveFrameData();
 
 	if (FlashFrames > 0) --FlashFrames;
@@ -410,7 +483,23 @@ void AFightGameMode::StepSimulation()
 
 void AFightGameMode::ObserveFrameData()
 {
-	if (State.EventCount < SeenEvents) SeenEvents = 0; // состояние пересоздано
+	// Счётчик событий может уменьшиться: новый матч или откат отменил событие, которого «не случилось».
+	// Тогда просто встаём на новое значение — эффект не дублируется.
+	if (State.EventCount < SeenEvents) SeenEvents = State.EventCount;
+
+	for (int32 P = 0; P < 2; ++P)
+	{
+		const Fc::Fighter& F = State.F[P];
+		if (F.KurazhFrames > 0 && PrevKurazh[P] == 0) { FlashText = FString::Printf(TEXT("КУРАЖ! (игрок %d)"), P + 1); FlashFrames = 60; }
+		PrevKurazh[P] = F.KurazhFrames;
+		if (F.LastMoveStart != PrevMoveStart[P] && F.LastMoveIdx >= 0 && F.LastMoveIdx < Lib(P).Set.Num)
+		{
+			const int32 Special = Lib(P).Set.Moves[F.LastMoveIdx].Special;
+			if (Special == Fc::Sp_Dovod) { FlashText = TEXT("ПОСЛЕДНИЙ ДОВОД!"); FlashFrames = 60; }
+			if (Special == Fc::Sp_Koronny) { FlashText = TEXT("КОРОННЫЙ!"); FlashFrames = 60; }
+		}
+		PrevMoveStart[P] = F.LastMoveStart;
+	}
 	if (State.EventCount != SeenEvents)
 	{
 		SeenEvents = State.EventCount;
@@ -437,6 +526,7 @@ void AFightGameMode::ObserveFrameData()
 			Use.bHasAdvantage = false;
 
 			if (State.EventResult == Fc::Hr_Counter) { FlashText = TEXT("КОНТРА!"); FlashFrames = 45; }
+			else if (State.EventResult == Fc::Hr_Parry) { FlashText = TEXT("ПАРИРОВАНО!"); FlashFrames = 45; }
 			else if (State.F[1 - A].State == Fc::St_Spin) { FlashText = TEXT("ПОДКРУТ!"); FlashFrames = 45; }
 		}
 	}
@@ -551,6 +641,14 @@ FString AFightGameMode::DescribePlayer(int32 Player) const
 	FString Out;
 
 	Out += FString::Printf(TEXT("ИГРОК %d — %s      Здоровье: %d / %d      Побед: %d\n"), Player + 1, *Moves.FighterName, F.Health, Fc::kMaxHealth, State.Wins[Player]);
+	{
+		// Кураж и злость (раздел 6)
+		FString Kurazh = F.KurazhFrames > 0 ? FString::Printf(TEXT("АКТИВЕН, %.1f с"), F.KurazhFrames / 60.f) : (F.KurazhUsed ? FString(TEXT("потрачен")) : FString(TEXT("готов [К]")));
+		const bool bRage = F.Health > 0 && F.Health * 100 < Fc::kMaxHealth * Fc::kRageHealthPct;
+		Out += FString::Printf(TEXT("Кураж: %s"), *Kurazh);
+		if (bRage) Out += F.RageUsed ? TEXT("      НА ЗЛОСТИ (довод потрачен)") : TEXT("      НА ЗЛОСТИ — «Последний довод» готов");
+		Out += TEXT("\n");
+	}
 	Out += FString::Printf(TEXT("Состояние: %s"), StateName(F.State));
 	if (F.State == Fc::St_Attack && F.MoveIdx >= 0 && F.MoveIdx < Moves.Set.Num)
 	{
@@ -587,7 +685,11 @@ FString AFightGameMode::DescribePlayer(int32 Player) const
 		if (Use.MoveIdx == F.LastMoveIdx && F.LastHitResult != Fc::Hr_None)
 		{
 			FString Fact = FString::Printf(TEXT("  факт: %s"), ResultName(Use.Result));
-			if (Use.Result == Fc::Hr_Block || Use.Result == Fc::Hr_Hit || Use.Result == Fc::Hr_Counter)
+			if (Use.Result == Fc::Hr_Parry)
+			{
+				if (Use.bHasAdvantage) Fact += FString::Printf(TEXT(", преимущество %+d"), Use.Advantage);
+			}
+			else if (Use.Result == Fc::Hr_Block || Use.Result == Fc::Hr_Hit || Use.Result == Fc::Hr_Counter || Use.Result == Fc::Hr_Armor)
 			{
 				Fact += FString::Printf(TEXT(", стартап %d, урон %d"), Use.Startup, Use.Damage);
 				if (Use.DefenderState == Fc::St_Air) Fact += TEXT(", подброс");
@@ -649,6 +751,17 @@ void AFightGameMode::RefreshHudText()
 		Center += (State.MatchWinner < 0) ? FString(TEXT("\nМАТЧ: НИЧЬЯ")) : FString::Printf(TEXT("\nМАТЧ ЗА ИГРОКОМ %d — %s"), State.MatchWinner + 1, *Lib(State.MatchWinner).FighterName);
 	}
 
+	if (bNet && NetPeer[0] && NetPeer[1])
+	{
+		const Fc::RbStats& A = NetPeer[0]->Stats();
+		const Fc::RbStats& B = NetPeer[1]->Stats();
+		const int32 Rollbacks = A.Rollbacks + B.Rollbacks;
+		const float Avg = Rollbacks > 0 ? (float)(A.RollbackFrames + B.RollbackFrames) / Rollbacks : 0.f;
+		Center += FString::Printf(TEXT("\nСЕТЬ (имитация): %s\nзадержка ввода %d   откат сейчас %d\nсредний %.2f   макс. %d\nожиданий %d   рассинхронов %d"),
+			kNetPresets[NetProfile].Name, kNetPresets[NetProfile].InputDelay, A.LastRollback, Avg,
+			FMath::Max(A.MaxRollback, B.MaxRollback), A.Stalls + B.Stalls, A.Desyncs + B.Desyncs);
+	}
+
 	if (TapeMode == ETape::Recording) Center += FString::Printf(TEXT("\n● ЗАПИСЬ, слот %d: %d / %d кадров"), TapeSlot + 1, Tapes[TapeSlot].Num(), kMaxTapeFrames);
 	if (TapeMode == ETape::Playing) Center += FString::Printf(TEXT("\n▶ ПОВТОР, слот %d: %d / %d"), TapeSlot + 1, TapeCursor, Tapes[TapeSlot].Num());
 
@@ -658,12 +771,14 @@ void AFightGameMode::RefreshHudText()
 	static const TCHAR* DummyNames[3] = { TEXT("игрок 2"), TEXT("стоит без блока"), TEXT("сидит, блок низа") };
 	static const TCHAR* BreakNames[4] = { TEXT("нет"), TEXT("кнопкой 1"), TEXT("кнопкой 2"), TEXT("1+2") };
 	HelpText = FText::FromString(FString::Printf(
-		TEXT("Игрок 1: WASD — движение, U I J K — 1 2 3 4, Y — 1+2, H — 3+4      Игрок 2: геймпад (X Y A B — 1 2 3 4)\n")
+		TEXT("Игрок 1: WASD — движение, U I J K — 1 2 3 4, O — Кураж, Y — 1+2, H — 3+4      Игрок 2: геймпад (X Y A B, RB — Кураж)\n")
 		TEXT("[1] хитбоксы: %s   [2] сброс   [8] сброс к стене   [3] манекен: %s   [7] вырыв манекена: %s\n")
-		TEXT("[4] слот записи: %d (%d кадров)   [5] запись   [6] повтор   [9] режим: %s   [0] бойцы: %s — %s"),
+		TEXT("[4] слот записи: %d (%d кадров)   [5] запись   [6] повтор   [9] режим: %s   [0] бойцы: %s — %s\n")
+		TEXT("[-] сеть с откатом: %s   [=] профиль сети: %s"),
 		bShowHitboxes ? TEXT("вкл") : TEXT("выкл"), DummyNames[DummyMode], BreakNames[DummyBreakMode],
 		TapeSlot + 1, Tapes[TapeSlot].Num(), bVersus ? TEXT("бой") : TEXT("тренировка"),
-		*Lib(0).FighterName, *Lib(1).FighterName));
+		*Lib(0).FighterName, *Lib(1).FighterName,
+		bNet ? TEXT("ВКЛ") : TEXT("выкл"), kNetPresets[NetProfile].Name));
 }
 
 // ---------------------------------------------------------------------------- демо (-FightDemo)

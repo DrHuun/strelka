@@ -39,6 +39,19 @@ namespace Fc
 	constexpr int32_t kCounterHitStopBonus = 4;
 	constexpr int32_t kWsWindow = 10;          // сколько кадров после вставания ещё считается WS
 	constexpr int32_t kRoundEndFrames = 120;   // пауза между раундами
+	constexpr int32_t kNumButtons = 5;         // 1, 2, 3, 4 и «К»
+	constexpr int32_t kLowParryWindow = 8;     // d/f за столько кадров до нижнего удара — парирование
+	constexpr int32_t kParriedFrames = 34;     // сколько стоит тот, чей удар парировали
+	constexpr int32_t kParryRecover = 14;      // сколько стоит парировавший (итого +20)
+
+	// ---------- Кураж и злость (ТЗ, раздел 6) ----------
+	constexpr int32_t kKurazhFrames = 600;     // 10 секунд
+	constexpr int32_t kKurazhDamagePct = 10;
+	constexpr int32_t kKurazhChipPct = 15;     // урон через блок, доля урона приёма
+	constexpr int32_t kKurazhDashFrames = 10;  // «Рывок» за остаток Куража
+	constexpr int32_t kKurazhDashSpeed = 120;
+	constexpr int32_t kRageHealthPct = 25;     // «на злости» — здоровье ниже четверти
+	constexpr int32_t kRageDamagePct = 10;
 
 	// ---------- Движение (черновые числа прототипа) ----------
 	constexpr int32_t kDashFrames = 16;
@@ -49,6 +62,8 @@ namespace Fc
 	constexpr int32_t kSidestepFrames = 14;
 	constexpr int32_t kSidestepSpeed = 50;
 	constexpr int32_t kSidestepAttackCancel = 6;
+	constexpr int32_t kSidewalkSpeed = 30;     // сайдвок: удержание после сайдстепа
+	constexpr int32_t kRunSpeed = 95;          // бег: удержание «вперёд» после рывка
 	constexpr int32_t kPushRadius = 300;
 	constexpr int32_t kStartDistance = 2000;
 
@@ -81,7 +96,7 @@ namespace Fc
 		In_1 = 16, In_2 = 32, In_3 = 64, In_4 = 128, In_K = 256,
 		// после перевода в систему бойца:
 		In_Back = In_Left, In_Fwd = In_Right,
-		In_DirMask = 15, In_BtnMask = In_1 | In_2 | In_3 | In_4
+		In_DirMask = 15, In_BtnMask = In_1 | In_2 | In_3 | In_4 | In_K
 	};
 
 	enum EDir : int32_t { Dir_N, Dir_F, Dir_DF, Dir_D, Dir_DB, Dir_B, Dir_UB, Dir_U, Dir_UF };
@@ -105,12 +120,23 @@ namespace Fc
 		St_GetUp,      // встаёт (неуязвим)
 		St_Roll,       // перекат в сторону с пола (неуязвим)
 		St_Spin,       // «Подкрут»: закручен, комбо продолжается
-		St_WallSplat   // «Вмазка»: прибит к стене
+		St_WallSplat,  // «Вмазка»: прибит к стене
+		St_Run,        // бег
+		St_Sidewalk    // сайдвок
 	};
 
 	enum ELevel : int32_t { Lv_High, Lv_Mid, Lv_Low, Lv_Throw };
 	enum EEffect : int32_t { Fx_Stun, Fx_Launch, Fx_Knockdown };
-	enum EHitResult : int32_t { Hr_None, Hr_Block, Hr_Hit, Hr_Counter, Hr_Throw, Hr_ThrowBreak, Hr_WallSplat };
+	enum EHitResult : int32_t { Hr_None, Hr_Block, Hr_Hit, Hr_Counter, Hr_Throw, Hr_ThrowBreak, Hr_WallSplat, Hr_Parry, Hr_Armor };
+	// Особая роль приёма.
+	enum ESpecial : int32_t
+	{
+		Sp_None,
+		Sp_KurazhStarter, // «заводила»: попадание включает Кураж
+		Sp_Koronny,       // «Коронный»: сжигает остаток Куража
+		Sp_Dovod,         // «Последний довод»: раз за раунд на злости
+		Sp_NeedsKurazh    // продолжение, доступное только в Кураже
+	};
 	// Из какого положения выполняется приём: стоя, из полного приседа, при вставании, лёжа.
 	enum EStance : int32_t { Sn_Stand, Sn_FullCrouch, Sn_WhileStanding, Sn_Grounded };
 	enum EPhase : int32_t { Ph_Fight, Ph_RoundEnd, Ph_MatchOver };

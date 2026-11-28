@@ -14,7 +14,7 @@ struct FFightMoveRow : public FTableRowBase
 	UPROPERTY(EditAnywhere, Category = "Card") FString Fighter;
 	UPROPERTY(EditAnywhere, Category = "Card") FString Name;
 	/** Нотация Tekken: 1 / d/f+2 / 1+3 / "1,2" (для продолжения берётся часть после последней запятой).
-	 *  Положение: WS+4 — при вставании, FC+1 — из полного приседа, GND+4 — лёжа. */
+	 *  Положение: WS+4 — при вставании, FC+1 — из полного приседа, GND+4 — лёжа. K — кнопка Куража. */
 	UPROPERTY(EditAnywhere, Category = "Card") FString Input;
 	/** Id приёма, из которого это продолжение связки. Пусто — корневой приём. */
 	UPROPERTY(EditAnywhere, Category = "Card") FString Parent;
@@ -50,6 +50,12 @@ struct FFightMoveRow : public FTableRowBase
 	UPROPERTY(EditAnywhere, Category = "Effect") int32 Spin = 0;
 	/** Достаёт лежачего. */
 	UPROPERTY(EditAnywhere, Category = "Effect") int32 HitsGround = 0;
+	/** Особая роль: starter (заводила Куража) / koronny («Коронный») / dovod («Последний довод») / kurazh (только в Кураже). */
+	UPROPERTY(EditAnywhere, Category = "Effect") FString Special;
+	/** «Напролом»: броня от верхних и средних ударов в стартапе и на активных кадрах. */
+	UPROPERTY(EditAnywhere, Category = "Effect") int32 Armor = 0;
+	/** Бросок ловит и сидящего. */
+	UPROPERTY(EditAnywhere, Category = "Effect") int32 GrabsCrouch = 0;
 
 	UPROPERTY(EditAnywhere, Category = "Card") FString Notes;
 };

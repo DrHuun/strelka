@@ -39,7 +39,7 @@ namespace Fc
 		const int32_t PrevDir = DirOf(Prev);
 
 		// --- кнопки ---
-		for (int32_t B = 0; B < 4; ++B)
+		for (int32_t B = 0; B < kNumButtons; ++B)
 		{
 			if (Pressed & (uint32_t)BtnBit(B))
 			{
@@ -58,7 +58,9 @@ namespace Fc
 			if (F.BackTapAge < 255) F.BackTapAge++;
 			if (F.DashBufAge < 255) F.DashBufAge++;
 			if (F.StepBufAge < 255) F.StepBufAge++;
+			if (F.ParryAge < 255) F.ParryAge++;
 		}
+		if (Dir == Dir_DF && PrevDir != Dir_DF) F.ParryAge = 0;
 
 		// --- f,f и b,b: второе нажатие в окне 12 кадров ---
 		if (Dir == Dir_F && PrevDir != Dir_F)
@@ -100,6 +102,8 @@ namespace Fc
 		for (int32_t I = 0; I < Moves.Num; ++I)
 		{
 			const MoveDef& M = Moves.Moves[I];
+			// «Коронный» и «Последний довод» запускаются отдельно: у них свои условия
+			if (M.Special == Sp_Koronny || M.Special == Sp_Dovod) continue;
 			if (M.Parent < 0 && M.Buttons == Buttons && M.Stance == Stance && M.Dir == Dir) return I;
 		}
 		return -1;

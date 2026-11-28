@@ -53,6 +53,9 @@ namespace Fc
 		int32_t WallSplat;   // у стены прибивает соперника («Вмазка»)
 		int32_t Spin;        // в воздушном комбо закручивает соперника («Подкрут»), раз за комбо
 		int32_t HitsGround;  // достаёт лежачего
+		int32_t Special;     // ESpecial
+		int32_t Armor;       // «Напролом»: в стартапе и на активных кадрах верхние и средние удары не прерывают
+		int32_t GrabsCrouch; // бросок ловит и сидящего
 
 		int32_t NumHitboxes;
 		HitboxDef Hitboxes[kMaxHitboxes];

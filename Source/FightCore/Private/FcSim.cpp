@@ -36,8 +36,8 @@ namespace Fc
 		F.LastMoveIdx = -1;
 		F.LastHitFrame = -1;
 		F.ActionableSince = S.Frame;
-		for (int32_t B = 0; B < 4; ++B) F.PressAge[B] = 255;
-		F.FwdTapAge = F.BackTapAge = F.DashBufAge = F.StepBufAge = F.RiseAge = 255;
+		for (int32_t B = 0; B < kNumButtons; ++B) F.PressAge[B] = 255;
+		F.FwdTapAge = F.BackTapAge = F.DashBufAge = F.StepBufAge = F.RiseAge = F.ParryAge = 255;
 	}
 
 	static void StartRound(MatchState& S)
@@ -118,6 +118,7 @@ namespace Fc
 		F.MoveIdx = -1;
 		F.MoveFrame = 0;
 		F.Z = 0;
+		F.KDash = 0;
 		F.ActionableSince = S.Frame;
 		// комбо по этому бойцу закончилось
 		F.ComboHits = 0;
@@ -156,11 +157,122 @@ namespace Fc
 
 	// ---------------------------------------------------------------- автомат состояний
 
+	// ---------------------------------------------------------------- Кураж и злость
+
+	// «На злости»: здоровье ниже четверти. Отдельного поля нет — это прямое следствие здоровья.
+	static inline bool InRage(const Fighter& F)
+	{
+		return F.Health > 0 && F.Health * 100 < kMaxHealth * kRageHealthPct;
+	}
+
+	static int32_t FindSpecial(const MoveSet& Moves, int32_t Special)
+	{
+		for (int32_t I = 0; I < Moves.Num; ++I)
+		{
+			if (Moves.Moves[I].Special == Special && Moves.Moves[I].Parent < 0) return I;
+		}
+		return -1;
+	}
+
+	static inline int32_t BonusDamage(const Fighter& A, int32_t Damage)
+	{
+		if (A.KurazhFrames > 0) Damage = Damage * (100 + kKurazhDamagePct) / 100;
+		if (InRage(A)) Damage = Damage * (100 + kRageDamagePct) / 100;
+		return Damage;
+	}
+
+	static void StartKurazhDash(Fighter& F)
+	{
+		// «Рывок»: остаток Куража сгорает в быстрый рывок — продлить давление или комбо
+		F.KurazhFrames = 0;
+		F.State = St_Dash;
+		F.StateFrame = 1;
+		F.KDash = 1;
+		F.Crouching = 0;
+		F.MoveIdx = -1;
+		F.MoveFrame = 0;
+		MoveAlongFacing(F, kKurazhDashSpeed);
+	}
+
+	// Кнопка «К» в нейтрали. true — боец ушёл из нейтрали (рывок или приём).
+	static bool TryKurazhButton(const MatchState& S, const MoveSet& Moves, Fighter& F, uint32_t Rel)
+	{
+		if (F.PressAge[4] > kInputBuffer) return false;
+
+		if (F.KurazhFrames > 0)
+		{
+			// Кураж уже идёт: f+К — «Рывок», просто К — «Коронный»
+			F.PressAge[4] = 255;
+			if (DirOf(Rel) == Dir_F)
+			{
+				StartKurazhDash(F);
+				return true;
+			}
+			const int32_t Idx = FindSpecial(Moves, Sp_Koronny);
+			if (Idx < 0) return false;
+			F.KurazhFrames = 0;
+			StartMove(S, Moves, F, Idx);
+			return true;
+		}
+
+		if (!F.KurazhUsed)
+		{
+			// включить Кураж: раз за раунд, мгновенно
+			F.PressAge[4] = 255;
+			F.KurazhUsed = 1;
+			F.KurazhFrames = kKurazhFrames;
+			return false;
+		}
+
+		// Кураж потрачен, боец на злости — «Последний довод»
+		if (InRage(F) && !F.RageUsed)
+		{
+			const int32_t Idx = FindSpecial(Moves, Sp_Dovod);
+			if (Idx < 0) return false;
+			F.PressAge[4] = 255;
+			F.RageUsed = 1;
+			StartMove(S, Moves, F, Idx);
+			return true;
+		}
+		return false;
+	}
+
+	// «Последний довод» своим вводом (d/f+1+2): доступен на злости, даже если Кураж ещё не тратился.
+	static bool TryDovodInput(const MatchState& S, const MoveSet& Moves, Fighter& F)
+	{
+		if (!InRage(F) || F.RageUsed) return false;
+		const int32_t Idx = FindSpecial(Moves, Sp_Dovod);
+		if (Idx < 0) return false;
+		const MoveDef& M = Moves.Moves[Idx];
+
+		int32_t Newest = 255, Oldest = 0, NewestBtn = -1;
+		for (int32_t B = 0; B < 4; ++B)
+		{
+			if (!(M.Buttons & BtnBit(B))) continue;
+			if (F.PressAge[B] > kInputBuffer) return false;
+			if (F.PressAge[B] < Newest) { Newest = F.PressAge[B]; NewestBtn = B; }
+			if (F.PressAge[B] > Oldest) Oldest = F.PressAge[B];
+		}
+		if (NewestBtn < 0 || Oldest - Newest > kSimulWindow) return false;
+		if (M.Dir != Dir_N && F.PressDir[NewestBtn] != M.Dir) return false;
+
+		for (int32_t B = 0; B < 4; ++B)
+		{
+			if (M.Buttons & BtnBit(B)) F.PressAge[B] = 255;
+		}
+		F.RageUsed = 1;
+		StartMove(S, Moves, F, Idx);
+		return true;
+	}
+
 	static void TickNeutral(const MatchState& S, const MoveSet& Moves, Fighter& F, uint32_t Rel, int32_t Ax, int32_t Ay)
 	{
 		const int32_t Dir = DirOf(Rel);
 		const bool bDownHeld = (Dir == Dir_D || Dir == Dir_DB || Dir == Dir_DF);
 		const bool bWasCrouch = (F.State == St_Crouch);
+
+		if (TryKurazhButton(S, Moves, F, Rel)) return;
+		if (TryDovodInput(S, Moves, F)) return;
 
 		// Из какого положения пойдёт приём: сидит и держит низ — FC; только что встал — WS.
 		int32_t Stance = Sn_Stand;
@@ -230,6 +342,7 @@ namespace Fc
 		{
 			const MoveDef& Next = Moves.Moves[N];
 			if (Next.Parent != F.MoveIdx) continue;
+			if (Next.Special == Sp_NeedsKurazh && F.KurazhFrames <= 0) continue;
 
 			// Продолжение можно ввести в любой момент с начала текущего приёма.
 			bool bAll = Next.Buttons != 0;
@@ -263,6 +376,7 @@ namespace Fc
 		for (int32_t N = 0; N < Moves.Num && Found < 0; ++N)
 		{
 			const MoveDef& C = Moves.Moves[N];
+			if (C.Special == Sp_Koronny || C.Special == Sp_Dovod) continue; // у них свои условия запуска
 			if (C.Parent < 0 && C.Stance == M.Stance && C.Buttons == Held && (C.Dir == Dir || C.Dir == Dir_N)) Found = N;
 		}
 		if (Found < 0) return false;
@@ -296,8 +410,41 @@ namespace Fc
 			F.StateFrame++;
 			const int32_t MoveIdx = SelectBufferedMove(F, Moves, Sn_Stand);
 			if (MoveIdx >= 0) { StartMove(S, Moves, F, MoveIdx); break; }
-			if (F.StateFrame > kDashFrames) { ToNeutral(S, F); TickNeutral(S, Moves, F, Rel, Ax, Ay); }
-			else MoveAlongFacing(F, kDashSpeed);
+			const int32_t Frames = F.KDash ? kKurazhDashFrames : kDashFrames;
+			if (F.StateFrame > Frames)
+			{
+				if (!F.KDash && DirOf(Rel) == Dir_F)
+				{
+					// «вперёд» держится до конца рывка — бег
+					F.State = St_Run;
+					F.StateFrame = 0;
+					MoveAlongFacing(F, kRunSpeed);
+				}
+				else { ToNeutral(S, F); TickNeutral(S, Moves, F, Rel, Ax, Ay); }
+			}
+			else MoveAlongFacing(F, F.KDash ? kKurazhDashSpeed : kDashSpeed);
+			break;
+		}
+
+		case St_Run:
+		{
+			F.StateFrame++;
+			const int32_t MoveIdx = SelectBufferedMove(F, Moves, Sn_Stand);
+			if (MoveIdx >= 0) { StartMove(S, Moves, F, MoveIdx); break; }
+			if (DirOf(Rel) != Dir_F) { ToNeutral(S, F); TickNeutral(S, Moves, F, Rel, Ax, Ay); }
+			else MoveAlongFacing(F, kRunSpeed);
+			break;
+		}
+
+		case St_Sidewalk:
+		{
+			F.StateFrame++;
+			const int32_t MoveIdx = SelectBufferedMove(F, Moves, Sn_Stand);
+			if (MoveIdx >= 0) { StartMove(S, Moves, F, MoveIdx); break; }
+			const int32_t Dir = DirOf(Rel);
+			const bool bHeld = (F.SideSign < 0) ? (Dir == Dir_U) : (Dir == Dir_D);
+			if (!bHeld) { ToNeutral(S, F); TickNeutral(S, Moves, F, Rel, Ax, Ay); }
+			else MoveSideways(F, Ax, Ay, F.SideSign * kSidewalkSpeed);
 			break;
 		}
 
@@ -329,7 +476,19 @@ namespace Fc
 				const int32_t MoveIdx = SelectBufferedMove(F, Moves, Sn_Stand);
 				if (MoveIdx >= 0) { StartMove(S, Moves, F, MoveIdx); break; }
 			}
-			if (F.StateFrame > kSidestepFrames) { ToNeutral(S, F); TickNeutral(S, Moves, F, Rel, Ax, Ay); }
+			if (F.StateFrame > kSidestepFrames)
+			{
+				const int32_t Dir = DirOf(Rel);
+				const bool bHeld = (F.SideSign < 0) ? (Dir == Dir_U) : (Dir == Dir_D);
+				if (bHeld)
+				{
+					// направление всё ещё держится — сайдвок
+					F.State = St_Sidewalk;
+					F.StateFrame = 0;
+					MoveSideways(F, Ax, Ay, F.SideSign * kSidewalkSpeed);
+				}
+				else { ToNeutral(S, F); TickNeutral(S, Moves, F, Rel, Ax, Ay); }
+			}
 			else MoveSideways(F, Ax, Ay, F.SideSign * kSidestepSpeed);
 			break;
 		}
@@ -337,6 +496,17 @@ namespace Fc
 		case St_Attack:
 		{
 			F.MoveFrame++;
+			{
+				// «Рывок» из приёма: удар попал или заблокирован, активные кадры прошли, введено f+К
+				const MoveDef& Cur = Moves.Moves[F.MoveIdx];
+				if (F.KurazhFrames > 0 && F.MoveHasHit && F.MoveFrame > Cur.Startup + Cur.Active - 1
+					&& F.PressAge[4] < F.MoveFrame && DirOf(Rel) == Dir_F)
+				{
+					F.PressAge[4] = 255;
+					StartKurazhDash(F);
+					break;
+				}
+			}
 			if (TryCancelIntoString(S, Moves, F)) break;
 			if (TryUpgradeToSimultaneous(S, Moves, F, Rel)) break;
 			if (F.MoveFrame > MoveTotalFrames(Moves.Moves[F.MoveIdx]))
@@ -449,6 +619,7 @@ namespace Fc
 		{
 			const MoveDef& Next = Moves.Moves[N];
 			if (Next.Parent != CurrentIdx || Next.Level != Lv_Throw || Next.Buttons == 0) continue;
+			if (Next.Special == Sp_NeedsKurazh && Thrower.KurazhFrames <= 0) continue; // звено только в Кураже
 			bool bAll = true;
 			for (int32_t B = 0; B < 4; ++B)
 			{
@@ -496,7 +667,7 @@ namespace Fc
 
 			if (Victim.StateFrame > kThrowBreakWindow)
 			{
-				const int32_t Damage = M.Damage * Data.Moves[V]->DamageTakenPct / 100;
+				const int32_t Damage = BonusDamage(Thrower, M.Damage) * Data.Moves[V]->DamageTakenPct / 100;
 				Victim.Health -= Damage;
 				if (Victim.ComboHits == 0) Victim.ComboDamage = 0;
 				Victim.ComboHits++;
@@ -529,6 +700,20 @@ namespace Fc
 		}
 	}
 
+	// Таймер Куража стоит, пока идёт комбо или соперник в блоке / в захвате (раздел 6).
+	static void TickKurazh(MatchState& S)
+	{
+		for (int32_t I = 0; I < 2; ++I)
+		{
+			Fighter& F = S.F[I];
+			if (F.KurazhFrames <= 0) continue;
+			const Fighter& O = S.F[1 - I];
+			const bool bPaused = O.State == St_HitStun || O.State == St_BlockStun || O.State == St_Air || O.State == St_Spin
+				|| O.State == St_WallSplat || O.State == St_Thrown || (O.State == St_Down && O.ComboHits > 0);
+			if (!bPaused) F.KurazhFrames--;
+		}
+	}
+
 	// ---------------------------------------------------------------- положение
 
 	static void UpdateFacing(MatchState& S, const MatchData& Data)
@@ -541,7 +726,7 @@ namespace Fc
 			switch (F.State)
 			{
 			case St_Idle: case St_Crouch: case St_Dash: case St_Backdash: case St_Sidestep:
-			case St_HitStun: case St_BlockStun: case St_Recover: case St_GetUp:
+			case St_HitStun: case St_BlockStun: case St_Recover: case St_GetUp: case St_Run: case St_Sidewalk:
 				bTrack = true;
 				break;
 			case St_Attack:
@@ -634,14 +819,27 @@ namespace Fc
 		return bTouchedWall;
 	}
 
-	static void ResolveArenaAndWallSplat(MatchState& S, const MatchData& Data)
+	// bPushed[i] — бойца i в этом кадре двигало отталкивание от удара (считается до тика, пока счётчик не уменьшен).
+	static void ResolveArenaAndWallSplat(MatchState& S, const MatchData& Data, const bool bPushed[2])
 	{
 		for (int32_t I = 0; I < 2; ++I)
 		{
 			Fighter& F = S.F[I];
 			// «летит» от удара: оглушён, в воздухе, закручен или только что сбит с ног
 			const bool bFlying = F.PushFrames > 0 && (F.State == St_HitStun || F.State == St_Air || F.State == St_Spin || F.State == St_Down);
+			const int32_t BeforeX = F.X, BeforeY = F.Y;
 			const bool bTouched = ResolveArena(*Data.Arena, F);
+
+			// Соперника отталкивает ударом, а за спиной стена: на сколько стена его не пустила,
+			// на столько назад отъезжает атакующий — иначе у стены давление не кончалось бы.
+			if (bTouched && bPushed[I] && (F.State == St_HitStun || F.State == St_BlockStun))
+			{
+				Fighter& O = S.F[1 - I];
+				O.X += F.X - BeforeX;
+				O.Y += F.Y - BeforeY;
+				ResolveArena(*Data.Arena, O);
+			}
+
 			if (!bTouched || !bFlying || !F.SplatArmed || F.WallUsed) continue;
 
 			// «Вмазка»: соперника отбросило в стену ударом с этой меткой — он прилипает, один раз за комбо.
@@ -693,8 +891,10 @@ namespace Fc
 		if (M.Level == Lv_Throw)
 		{
 			const bool bGrabbable = D.State == St_Idle || D.State == St_Dash || D.State == St_Backdash
-				|| D.State == St_Sidestep || D.State == St_Attack;
-			if (!bGrabbable || D.Crouching) return Hr_None; // присед уходит под бросок
+				|| D.State == St_Sidestep || D.State == St_Attack || D.State == St_Run || D.State == St_Sidewalk
+				|| (D.State == St_Crouch && M.GrabsCrouch);
+			// присед уходит под обычный бросок; бросок в ноги ловит и сидящего
+			if (!bGrabbable || (D.Crouching && !M.GrabsCrouch)) return Hr_None;
 		}
 		if (M.Level == Lv_High && D.Crouching) return Hr_None; // верхний проходит над сидящим
 
@@ -708,6 +908,19 @@ namespace Fc
 		if (!bTouch) return Hr_None;
 
 		if (M.Level == Lv_Throw) return Hr_Throw;
+
+		// Парирование низа: d/f введено прямо перед ударом (раздел 5).
+		if (M.Level == Lv_Low && D.State == St_Idle && !D.NoGuard && DirOf((uint32_t)D.PrevIn) == Dir_DF && D.ParryAge <= kLowParryWindow)
+		{
+			return Hr_Parry;
+		}
+
+		// «Напролом»: верхние и средние удары не прерывают приём с бронёй; низ и броски пробивают.
+		if (D.State == St_Attack && (M.Level == Lv_High || M.Level == Lv_Mid))
+		{
+			const MoveDef& DM = Data.Moves[1 - Attacker]->Moves[D.MoveIdx];
+			if (DM.Armor && D.MoveFrame <= DM.Startup + DM.Active - 1) return Hr_Armor;
+		}
 
 		const int32_t Guard = GuardType(D);
 		const bool bBlocked = (Guard == 1 && (M.Level == Lv_High || M.Level == Lv_Mid)) || (Guard == 2 && M.Level == Lv_Low);
@@ -728,7 +941,31 @@ namespace Fc
 		int32_t Damage = 0;
 		int32_t Stop = M.Hitstop;
 
-		if (Result == Hr_Block)
+		if (Result == Hr_Parry)
+		{
+			// низ отбит: бивший надолго открыт, парировавший действует первым
+			A.State = St_Recover;
+			A.Stun = kParriedFrames;
+			A.StateFrame = 0;
+			A.MoveIdx = -1;
+			A.Crouching = 0;
+			D.State = St_Recover;
+			D.Stun = kParryRecover;
+			D.StateFrame = 0;
+		}
+		else if (Result == Hr_Armor)
+		{
+			// броня: урон проходит, приём не прерывается
+			Damage = BonusDamage(A, M.Damage) * Data.Moves[1 - Attacker]->DamageTakenPct / 100;
+			if (Damage < 1) Damage = 1;
+			D.Health -= Damage;
+			if (D.Health <= 0)
+			{
+				D.Health = 0;
+				ToDown(D);
+			}
+		}
+		else if (Result == Hr_Block)
 		{
 			const bool bLow = D.Crouching != 0;
 			D.State = St_BlockStun;
@@ -736,6 +973,15 @@ namespace Fc
 			D.Crouching = bLow ? 1 : 0;
 			D.StateFrame = 0;
 			ApplyPush(D, A, M.PushBlock);
+
+			if (A.KurazhFrames > 0 && M.Damage > 0)
+			{
+				// Кураж снимает здоровье через блок, но добить так нельзя
+				Damage = M.Damage * kKurazhChipPct / 100;
+				if (Damage < 1) Damage = 1;
+				if (Damage >= D.Health) Damage = D.Health - 1;
+				D.Health -= Damage;
+			}
 		}
 		else
 		{
@@ -744,7 +990,7 @@ namespace Fc
 			const bool bWall = (D.State == St_WallSplat);
 			const bool bGround = (D.State == St_Down);
 
-			Damage = M.Damage;
+			Damage = BonusDamage(A, M.Damage);
 			if (bCounter) Damage = Damage * (100 + kCounterHitBonusPct) / 100;
 			if (bAir || bWall)
 			{
@@ -812,6 +1058,13 @@ namespace Fc
 			}
 
 			if (bCounter) Stop += kCounterHitStopBonus;
+
+			// «заводила»: попадание включает Кураж (бонус начнёт действовать со следующего удара)
+			if (M.Special == Sp_KurazhStarter && !A.KurazhUsed)
+			{
+				A.KurazhUsed = 1;
+				A.KurazhFrames = kKurazhFrames;
+			}
 
 			if (D.Health <= 0)
 			{
@@ -943,15 +1196,18 @@ namespace Fc
 		int32_t Ax, Ay;
 		GetAxis(S, Ax, Ay);
 
+		const bool bPushed[2] = { S.F[0].PushFrames > 0, S.F[1].PushFrames > 0 };
+
 		TickFighter(S, *Data.Moves[0], S.F[0], Rel[0], Ax, Ay);
 		TickFighter(S, *Data.Moves[1], S.F[1], Rel[1], Ax, Ay);
 
 		TickThrows(S, Data);
+		TickKurazh(S);
 
 		UpdateFacing(S, Data);
 		ApplyRootMotion(S, Data);
 		ResolvePush(S);
-		ResolveArenaAndWallSplat(S, Data);
+		ResolveArenaAndWallSplat(S, Data, bPushed);
 
 		if (S.Phase == Ph_Fight)
 		{

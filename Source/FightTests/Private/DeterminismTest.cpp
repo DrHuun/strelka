@@ -6,45 +6,10 @@
 #include "HAL/PlatformTime.h"
 #include "FightTestUtil.h"
 
+using namespace FightTest;
+
 namespace
 {
-	// Генератор записи ввода. Он живёт в тесте, а не в симуляции: в логике боя случайных чисел нет.
-	struct FInputTape
-	{
-		TArray<uint16> P[2];
-	};
-
-	uint32 NextRand(uint32& Seed)
-	{
-		Seed = Seed * 1664525u + 1013904223u;
-		return Seed >> 8;
-	}
-
-	FInputTape MakeTape(uint32 Seed, int32 NumFrames)
-	{
-		static const uint16 Dirs[] = {
-			0, 0, Fc::In_Right, Fc::In_Right, Fc::In_Right, Fc::In_Left, Fc::In_Down, Fc::In_Up,
-			Fc::In_Down | Fc::In_Right, Fc::In_Down | Fc::In_Left, Fc::In_Left | Fc::In_Right /* SOCD */ };
-		static const uint16 Btns[] = {
-			0, 0, 0, Fc::In_1, Fc::In_1, Fc::In_2, Fc::In_3, Fc::In_4,
-			Fc::In_1 | Fc::In_3, Fc::In_2 | Fc::In_4, Fc::In_1 | Fc::In_2 };
-
-		FInputTape Tape;
-		for (int32 Pl = 0; Pl < 2; ++Pl)
-		{
-			Tape.P[Pl].Reserve(NumFrames);
-			while (Tape.P[Pl].Num() < NumFrames)
-			{
-				const uint16 Dir = Dirs[NextRand(Seed) % UE_ARRAY_COUNT(Dirs)];
-				const uint16 Btn = Btns[NextRand(Seed) % UE_ARRAY_COUNT(Btns)];
-				const uint16 Mask = (uint16)(Dir | Btn);
-				const int32 Hold = 1 + (int32)(NextRand(Seed) % 9);
-				for (int32 K = 0; K < Hold && Tape.P[Pl].Num() < NumFrames; ++K) Tape.P[Pl].Add(Mask);
-			}
-		}
-		return Tape;
-	}
-
 	struct FRunStats
 	{
 		int32 Hits = 0;
@@ -103,7 +68,7 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FStrelkaDeterminismTest, "Strelka.FightCore.Det
 
 bool FStrelkaDeterminismTest::RunTest(const FString& Parameters)
 {
-	FightTest::FWorld World;
+	FWorld World;
 	TArray<FString> Errors;
 	if (!World.Load(Errors))
 	{

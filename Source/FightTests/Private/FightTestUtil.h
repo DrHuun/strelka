@@ -1,4 +1,4 @@
-// Общие помощники автотестов: ростер, арены и «проба» приёма по манекену.
+// Общие помощники автотестов: ростер, арены, записи ввода и «проба» приёма по манекену.
 #pragma once
 
 #include "CoreMinimal.h"
@@ -29,6 +29,47 @@ namespace FightTest
 			return D;
 		}
 	};
+
+	// ---------------------------------------------------------------- записи ввода
+
+	// Генератор записи ввода. Он живёт в тестах, а не в симуляции: в логике боя случайных чисел нет.
+	struct FInputTape
+	{
+		TArray<uint16> P[2];
+	};
+
+	inline uint32 NextRand(uint32& Seed)
+	{
+		Seed = Seed * 1664525u + 1013904223u;
+		return Seed >> 8;
+	}
+
+	inline FInputTape MakeTape(uint32 Seed, int32 NumFrames)
+	{
+		static const uint16 Dirs[] = {
+			0, 0, Fc::In_Right, Fc::In_Right, Fc::In_Right, Fc::In_Left, Fc::In_Down, Fc::In_Up,
+			Fc::In_Down | Fc::In_Right, Fc::In_Down | Fc::In_Left, Fc::In_Left | Fc::In_Right /* SOCD */ };
+		static const uint16 Btns[] = {
+			0, 0, 0, Fc::In_1, Fc::In_1, Fc::In_2, Fc::In_3, Fc::In_4,
+			Fc::In_1 | Fc::In_3, Fc::In_2 | Fc::In_4, Fc::In_1 | Fc::In_2, Fc::In_K };
+
+		FInputTape Tape;
+		for (int32 Pl = 0; Pl < 2; ++Pl)
+		{
+			Tape.P[Pl].Reserve(NumFrames);
+			while (Tape.P[Pl].Num() < NumFrames)
+			{
+				const uint16 Dir = Dirs[NextRand(Seed) % UE_ARRAY_COUNT(Dirs)];
+				const uint16 Btn = Btns[NextRand(Seed) % UE_ARRAY_COUNT(Btns)];
+				const uint16 Mask = (uint16)(Dir | Btn);
+				const int32 Hold = 1 + (int32)(NextRand(Seed) % 9);
+				for (int32 K = 0; K < Hold && Tape.P[Pl].Num() < NumFrames; ++K) Tape.P[Pl].Add(Mask);
+			}
+		}
+		return Tape;
+	}
+
+	// ---------------------------------------------------------------- проба приёма
 
 	enum class EDummy { GuardRight, NoGuard, StandGuard, CrouchGuard };
 
@@ -64,43 +105,60 @@ namespace FightTest
 	// Игрок 1 слева: его d/b — вниз + влево. Игрок 2 справа: его «назад» — вправо по экрану.
 	const uint32 kP1CrouchBack = Fc::In_Down | Fc::In_Left;
 	const uint32 kP2CrouchGuard = Fc::In_Down | Fc::In_Right;
+	const uint32 kP2DownForward = Fc::In_Down | Fc::In_Left;
 
-	inline const Fc::MoveDef& RootOf(const Fc::MoveSet& Moves, int32 MoveIdx)
+	// Цепочка приёма от корня до него самого: связка ударов или звенья цепного броска.
+	inline TArray<int32> ChainOf(const Fc::MoveSet& Moves, int32 MoveIdx)
 	{
-		const Fc::MoveDef* M = &Moves.Moves[MoveIdx];
-		while (M->Parent >= 0) M = &Moves.Moves[M->Parent];
-		return *M;
+		TArray<int32> Chain;
+		for (int32 I = MoveIdx; I >= 0; I = Moves.Moves[I].Parent) Chain.Insert(I, 0);
+		return Chain;
 	}
 
-	// Кадр, на котором нажимаются кнопки корневого приёма (зависит от положения: стоя / FC / WS / лёжа).
-	inline int32 PressFrame(const Fc::MoveDef& Root)
+	// Нужен ли приёму включённый Кураж: «Коронный» или звено, доступное только в Кураже.
+	inline bool NeedsKurazh(const Fc::MoveSet& Moves, int32 MoveIdx)
 	{
-		switch (Root.Stance)
+		for (int32 I : ChainOf(Moves, MoveIdx))
 		{
-		case Fc::Sn_FullCrouch:
-		case Fc::Sn_WhileStanding: return 8;
-		case Fc::Sn_Grounded:      return Fc::kDownMinFrames + 2;
-		default:                   return 1;
+			if (Moves.Moves[I].Special == Fc::Sp_NeedsKurazh || Moves.Moves[I].Special == Fc::Sp_Koronny) return true;
 		}
+		return false;
 	}
 
-	// Кадр, на котором приём MoveIdx должен соединиться (первый активный кадр / момент захвата).
+	// Кадр, на котором нажимаются кнопки корневого приёма (зависит от положения и от того, нужен ли Кураж).
+	inline int32 PressFrame(const Fc::MoveSet& Moves, int32 MoveIdx)
+	{
+		const Fc::MoveDef& Root = Moves.Moves[ChainOf(Moves, MoveIdx)[0]];
+		int32 T0 = 1;
+		if (Root.Stance == Fc::Sn_FullCrouch || Root.Stance == Fc::Sn_WhileStanding) T0 = 8;
+		if (Root.Stance == Fc::Sn_Grounded) T0 = Fc::kDownMinFrames + 2;
+		if (NeedsKurazh(Moves, MoveIdx)) T0 += 5; // сначала включаем Кураж кнопкой «К»
+		return T0;
+	}
+
+	// Кадры, на которых соединяется каждое звено цепочки бросков (для ударов — только последний элемент важен).
+	inline TArray<int32> ConnectFrames(const Fc::MoveSet& Moves, int32 MoveIdx)
+	{
+		const TArray<int32> Chain = ChainOf(Moves, MoveIdx);
+		const Fc::MoveDef& Root = Moves.Moves[Chain[0]];
+		TArray<int32> Frames;
+		Frames.Add(PressFrame(Moves, MoveIdx) + Root.Startup - 1);
+		// каждое следующее звено броска начинается сразу после окна вырыва предыдущего
+		for (int32 K = 1; K < Chain.Num(); ++K) Frames.Add(Frames.Last() + Fc::kThrowBreakWindow + 1);
+		return Frames;
+	}
+
 	inline int32 ExpectedConnectFrame(const Fc::MoveSet& Moves, int32 MoveIdx)
 	{
-		const Fc::MoveDef& M = Moves.Moves[MoveIdx];
-		const Fc::MoveDef& Root = RootOf(Moves, MoveIdx);
-		const int32 T0 = PressFrame(Root);
-		if (M.Parent < 0) return T0 + M.Startup - 1;
-		// звено цепного броска начинается сразу после окна вырыва первого броска
-		return T0 + Root.Startup - 1 + Fc::kThrowBreakWindow + 1;
+		return ConnectFrames(Moves, MoveIdx).Last();
 	}
 
 	// Ввод атакующего (игрок 1) на кадре Frame, чтобы выполнить приём MoveIdx.
 	inline uint32 AttackerInput(const Fc::MoveSet& Moves, int32 MoveIdx, int32 Frame)
 	{
-		const Fc::MoveDef& M = Moves.Moves[MoveIdx];
-		const Fc::MoveDef& Root = RootOf(Moves, MoveIdx);
-		const int32 T0 = PressFrame(Root);
+		const TArray<int32> Chain = ChainOf(Moves, MoveIdx);
+		const Fc::MoveDef& Root = Moves.Moves[Chain[0]];
+		const int32 T0 = PressFrame(Moves, MoveIdx);
 		const bool bPress = (Frame == T0 || Frame == T0 + 1);
 		uint32 In = 0;
 
@@ -119,13 +177,51 @@ namespace FightTest
 			break;
 		}
 
-		if (M.Parent >= 0)
+		if (NeedsKurazh(Moves, MoveIdx) && Frame <= 2) In |= Fc::In_K;
+
+		if (Chain.Num() > 1)
 		{
-			// продолжение: удар связки — через 4 кадра после первого; звено броска — во время захвата
-			const int32 Next = (M.Level == Fc::Lv_Throw) ? (T0 + Root.Startup - 1 + 5) : (T0 + 4);
-			if (Frame == Next || Frame == Next + 1) In = (uint32)M.Buttons;
+			if (Root.Level == Fc::Lv_Throw)
+			{
+				// звенья цепного броска вводятся во время захвата предыдущего звена
+				const TArray<int32> Connects = ConnectFrames(Moves, MoveIdx);
+				for (int32 K = 1; K < Chain.Num(); ++K)
+				{
+					const int32 At = Connects[K - 1] + 5;
+					if (Frame == At || Frame == At + 1) In = (uint32)Moves.Moves[Chain[K]].Buttons;
+				}
+			}
+			else if (Frame == T0 + 4 || Frame == T0 + 5)
+			{
+				In = (uint32)Moves.Moves[Chain[1]].Buttons; // продолжение связки — через 4 кадра после первого удара
+			}
 		}
 		return In;
+	}
+
+	// Сколько урона приём должен нанести в пробе с учётом её условий (Кураж, злость).
+	inline int32 ExpectedDamage(const FFightMoveLibrary& Lib, int32 MoveIdx)
+	{
+		const Fc::MoveDef& M = Lib.Set.Moves[MoveIdx];
+		int32 Damage = Lib.Rows[MoveIdx].Damage;
+		// «Коронный» сжигает Кураж в момент запуска, поэтому бонуса у него нет; звено «только в Кураже» бьёт с бонусом
+		bool bKurazhActive = false;
+		for (int32 I : ChainOf(Lib.Set, MoveIdx)) bKurazhActive |= (Lib.Set.Moves[I].Special == Fc::Sp_NeedsKurazh);
+		if (bKurazhActive) Damage = Damage * (100 + Fc::kKurazhDamagePct) / 100;
+		if (M.Special == Fc::Sp_Dovod) Damage = Damage * (100 + Fc::kRageDamagePct) / 100; // проба идёт на злости
+		return Damage;
+	}
+
+	// Подготовка состояния под приём: лёжа для ударов с пола, мало здоровья для «Последнего довода».
+	inline void PrepareAttacker(const Fc::MoveSet& Moves, int32 MoveIdx, Fc::MatchState& S)
+	{
+		const Fc::MoveDef& Root = Moves.Moves[ChainOf(Moves, MoveIdx)[0]];
+		if (Root.Stance == Fc::Sn_Grounded)
+		{
+			S.F[0].State = Fc::St_Down;
+			S.F[0].StateFrame = 0;
+		}
+		if (Root.Special == Fc::Sp_Dovod) S.F[0].Health = 40; // ниже четверти — «на злости»
 	}
 
 	// Выполняет приём MoveIdx игроком 1 в упор по манекену (игрок 2) и меряет, что получилось.
@@ -135,12 +231,7 @@ namespace FightTest
 		const Fc::MoveDef& M = Moves.Moves[MoveIdx];
 		Fc::MatchState S;
 		Fc::InitMatch(S, 800);
-
-		if (RootOf(Moves, MoveIdx).Stance == Fc::Sn_Grounded)
-		{
-			S.F[0].State = Fc::St_Down; // приём с пола: атакующий начинает лёжа
-			S.F[0].StateFrame = 0;
-		}
+		PrepareAttacker(Moves, MoveIdx, S);
 
 		uint32 DefHold = 0;
 		if (Dummy == EDummy::NoGuard) S.F[1].NoGuard = 1;

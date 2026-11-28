@@ -6,6 +6,8 @@
 #include "CoreMinimal.h"
 #include "GameFramework/GameModeBase.h"
 #include "FightMoveLoader.h"
+#include "FightNetSim.h"
+#include "FcRollback.h"
 #include "FcSim.h"
 #include "FightGameMode.generated.h"
 
@@ -58,6 +60,8 @@ private:
 	void SpawnStage();
 	void SetupPlayers();
 	void ResetMatch(bool bAtWall = false);
+	void StepNetwork(uint32 In0, uint32 In1);
+	void ApplyNetProfile();
 	void HandleTrainingKeys();
 	void StepSimulation();
 	void ObserveFrameData();
@@ -91,6 +95,17 @@ private:
 	FVector SparkLocation = FVector::ZeroVector;
 	int32 SparkResult = Fc::Hr_None;
 	int32 SparkFrames = 0;
+
+	int32 PrevKurazh[2] = { 0, 0 };
+	int32 PrevMoveStart[2] = { -1, -1 };
+
+	// --- имитатор сети: два клиента с откатом на одном ПК (ТЗ, раздел 14) ---
+	// Клиент 0 — игрок 1, клиент 1 — игрок 2; на экране то, что видит клиент 0.
+	bool bNet = false;
+	int32 NetProfile = 1;
+	int32 NetTick = 0;
+	TUniquePtr<Fc::RollbackSession> NetPeer[2];
+	FFightNetSim NetWire[2];
 
 	// запись и повтор
 	ETape TapeMode = ETape::Idle;

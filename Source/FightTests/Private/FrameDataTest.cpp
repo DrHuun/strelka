@@ -17,9 +17,11 @@ namespace
 		return -1;
 	}
 
+	// Обычный удар стоя, которому не нужны особые условия (Кураж, злость).
 	bool IsPlainRoot(const Fc::MoveDef& M)
 	{
-		return M.Parent < 0 && M.Stance == Fc::Sn_Stand && M.Level != Fc::Lv_Throw;
+		return M.Parent < 0 && M.Stance == Fc::Sn_Stand && M.Level != Fc::Lv_Throw
+			&& (M.Special == Fc::Sp_None || M.Special == Fc::Sp_KurazhStarter);
 	}
 
 	// Долбит кнопки приёма (с его направлением), пока тот не начнётся.
@@ -66,8 +68,11 @@ bool FStrelkaFrameDataTest::RunTest(const FString& Parameters)
 			if (M.Level == Fc::Lv_Throw)
 			{
 				// --- бросок: стартап, урон, вырыв верной и неверной кнопкой ---
+				// Проба считает урон с кадра, когда началось это звено: в него попадает и урон предыдущего звена.
 				const bool bChain = M.Parent >= 0;
-				const int32 Total = Row.Damage + (bChain ? Lib.Rows[M.Parent].Damage : 0);
+				const int32 Mult = NeedsKurazh(Moves, I) ? (100 + Fc::kKurazhDamagePct) : 100; // звено «только в Кураже» бьёт с бонусом
+				const int32 Own = Row.Damage * Mult / 100;
+				const int32 Total = Own + (bChain ? Lib.Rows[M.Parent].Damage * Mult / 100 : 0);
 				const int32 Connect = ExpectedConnectFrame(Moves, I);
 
 				const FProbe Grab = Probe(Data, I, EDummy::StandGuard);
@@ -83,7 +88,7 @@ bool FStrelkaFrameDataTest::RunTest(const FString& Parameters)
 
 				const FProbe Broken = Probe(Data, I, EDummy::StandGuard, RightBtn, Connect + 8);
 				TestEqual(Id + TEXT(": вырыв верной кнопкой"), Broken.Result, (int32)Fc::Hr_ThrowBreak);
-				TestEqual(Id + TEXT(": после вырыва звено урона не наносит"), Broken.Damage, Total - Row.Damage);
+				TestEqual(Id + TEXT(": после вырыва звено урона не наносит"), Broken.Damage, Total - Own);
 				TestEqual(Id + TEXT(": после вырыва оба на нуле"), Broken.Advantage, 0);
 				const FProbe Wrong = Probe(Data, I, EDummy::StandGuard, WrongBtn, Connect + 8);
 				TestEqual(Id + TEXT(": неверная кнопка не вырывает"), Wrong.Damage, Total);
@@ -93,7 +98,8 @@ bool FStrelkaFrameDataTest::RunTest(const FString& Parameters)
 				if (!bChain)
 				{
 					const FProbe Ducked = Probe(Data, I, EDummy::CrouchGuard);
-					TestFalse(Id + TEXT(": присед уходит от броска"), Ducked.bConnected);
+					if (M.GrabsCrouch) TestTrue(Id + TEXT(": бросок в ноги ловит сидящего"), Ducked.bConnected && Ducked.Damage == Total);
+					else TestFalse(Id + TEXT(": присед уходит от броска"), Ducked.bConnected);
 				}
 
 				AddInfo(FString::Printf(TEXT("%s %s [%s]: стартап %d, урон %d%s, вырыв проверен"), *Id, *Row.Name, *Row.Input,
@@ -130,7 +136,7 @@ bool FStrelkaFrameDataTest::RunTest(const FString& Parameters)
 				TestEqual(Id + TEXT(": на попадании"), Hit.Advantage, Row.OnHit);
 				HitText = FString::Printf(TEXT("%+d"), Hit.Advantage);
 			}
-			TestEqual(Id + TEXT(": урон"), Hit.Damage, Row.Damage);
+			TestEqual(Id + TEXT(": урон"), Hit.Damage, ExpectedDamage(Lib, I));
 
 			// --- таблица блока из раздела 5 ---
 			const FProbe VsStand = Probe(Data, I, EDummy::StandGuard);
@@ -492,6 +498,217 @@ bool FStrelkaFrameDataTest::RunTest(const FString& Parameters)
 		for (int32 Frame = 0; Frame < 61 && S.Phase == Fc::Ph_Fight; ++Frame) Fc::Step(S, Data, 0, 0);
 		TestEqual(TEXT("равное здоровье: ничья"), S.RoundWinner, -1);
 		TestTrue(TEXT("ничья: очко обоим"), S.Wins[0] == 1 && S.Wins[1] == 1);
+	}
+
+	// --- у стены отталкивает не соперника, а атакующего ---
+	{
+		int32 Gap[2] = { 0, 0 };
+		for (int32 Pass = 0; Pass < 2; ++Pass)
+		{
+			const Fc::MatchData WallData = World.Data(0, 0, true); // стены на ±4000
+			Fc::MatchState S;
+			Fc::InitMatch(S, 800, 0, 0, Pass == 0 ? 0 : 3200);     // во втором проходе манекен в 100 мм от стены
+			for (int32 Frame = 1; Frame <= 70; ++Frame) Fc::Step(S, WallData, Frame <= 2 ? (uint32)JabDef.Buttons : 0u, 0);
+			TestEqual(TEXT("джеб заблокирован"), S.F[0].LastHitResult, (int32)Fc::Hr_Block);
+			Gap[Pass] = S.F[1].X - S.F[0].X;
+			if (Pass == 1) TestTrue(TEXT("манекен упёрся в стену"), S.F[1].X >= 4000 - Fc::kPushRadius - 2);
+		}
+		TestTrue(TEXT("у стены атакующего отталкивает на ту же дистанцию"), FMath::Abs(Gap[0] - Gap[1]) <= 12);
+	}
+
+	// --- бег и сайдвок ---
+	{
+		Fc::MatchState S;
+		Fc::InitMatch(S, 7000);
+		const int32 X0 = S.F[0].X;
+		bool bRun = false;
+		for (int32 Frame = 0; Frame < 60; ++Frame)
+		{
+			// f, f и держать «вперёд»
+			const uint32 In = (Frame == 2 || Frame == 3) ? 0u : (uint32)Fc::In_Right;
+			Fc::Step(S, Data, In, 0);
+			bRun |= (S.F[0].State == Fc::St_Run);
+		}
+		TestTrue(TEXT("удержание «вперёд» после рывка — бег"), bRun && S.F[0].X - X0 > Fc::kDashFrames * Fc::kDashSpeed + 20 * Fc::kRunSpeed);
+		for (int32 Frame = 0; Frame < 3; ++Frame) Fc::Step(S, Data, 0, 0);
+		TestTrue(TEXT("отпустил «вперёд» — бег закончился"), Fc::IsActionable(S.F[0]));
+
+		Fc::InitMatch(S, 3000);
+		const int32 Y0 = S.F[0].Y;
+		bool bWalk = false;
+		for (int32 Frame = 0; Frame < 50; ++Frame)
+		{
+			Fc::Step(S, Data, Fc::In_Up, 0);
+			bWalk |= (S.F[0].State == Fc::St_Sidewalk);
+		}
+		TestTrue(TEXT("удержание «вверх» после сайдстепа — сайдвок"), bWalk && FMath::Abs(S.F[0].Y - Y0) > Fc::kSidestepFrames * Fc::kSidestepSpeed + 300);
+	}
+
+	// --- парирование низа: d/f прямо перед ударом ---
+	{
+		const int32 Low = San.FindIndex(TEXT("SAN_006"));
+		if (TestTrue(TEXT("у Сани есть лоу-кик"), Low >= 0))
+		{
+			const Fc::MoveDef& L = San.Set.Moves[Low];
+			for (int32 Pass = 0; Pass < 2; ++Pass)
+			{
+				// проход 0: d/f за 4 кадра до удара — парирование; проход 1: d/f держится с самого начала — поздно, удар проходит
+				const int32 ParryFrom = (Pass == 0) ? L.Startup - 4 : 1;
+				Fc::MatchState S;
+				Fc::InitMatch(S, 800);
+				int32 HitFrame = 0;
+				for (int32 Frame = 1; Frame <= 120; ++Frame)
+				{
+					const uint32 In0 = (Frame <= 2) ? (DirToRawP1(L.Dir) | (uint32)L.Buttons) : 0u;
+					const uint32 In1 = (Frame >= ParryFrom && Frame <= L.Startup + 2) ? kP2DownForward : 0u;
+					Fc::Step(S, Data, In0, In1);
+					if (HitFrame == 0 && S.F[0].LastHitResult != Fc::Hr_None) HitFrame = S.Frame;
+					if (HitFrame > 0 && Fc::IsActionable(S.F[0]) && Fc::IsActionable(S.F[1]) && S.F[0].ActionableSince > HitFrame) break;
+				}
+				if (Pass == 0)
+				{
+					TestEqual(TEXT("низ парирован"), S.F[0].LastHitResult, (int32)Fc::Hr_Parry);
+					TestEqual(TEXT("парирование: урона нет"), S.F[1].Health, Fc::kMaxHealth);
+					TestEqual(TEXT("парирование: +20 парировавшему"), S.F[0].ActionableSince - S.F[1].ActionableSince, Fc::kParriedFrames - Fc::kParryRecover);
+				}
+				else
+				{
+					TestEqual(TEXT("d/f заранее — не парирование"), S.F[0].LastHitResult, (int32)Fc::Hr_Hit);
+				}
+			}
+		}
+	}
+
+	// --- Кураж (раздел 6) ---
+	{
+		const int32 Mid = San.FindIndex(TEXT("SAN_004"));
+		const int32 Starter = FindFirst(San, [](const Fc::MoveDef& M) { return M.Special == Fc::Sp_KurazhStarter; });
+		if (TestTrue(TEXT("у Сани есть мид-кик и заводила"), Mid >= 0 && Starter >= 0))
+		{
+			const Fc::MoveDef& MidDef = San.Set.Moves[Mid];
+			const int32 MidDamage = San.Rows[Mid].Damage;
+
+			// включение кнопкой «К», таймер 10 секунд, раз за раунд
+			Fc::MatchState S;
+			Fc::InitMatch(S, 3000);
+			for (int32 Frame = 1; Frame <= 100; ++Frame) Fc::Step(S, Data, Frame <= 2 ? (uint32)Fc::In_K : 0u, 0);
+			TestEqual(TEXT("Кураж включён и идёт 10 секунд"), S.F[0].KurazhFrames, Fc::kKurazhFrames - 100);
+			for (int32 Frame = 0; Frame < Fc::kKurazhFrames; ++Frame) Fc::Step(S, Data, 0, 0);
+			TestEqual(TEXT("Кураж закончился"), S.F[0].KurazhFrames, 0);
+			for (int32 Frame = 0; Frame < 10; ++Frame) Fc::Step(S, Data, Frame < 2 ? (uint32)Fc::In_K : 0u, 0);
+			TestEqual(TEXT("Кураж — раз за раунд"), S.F[0].KurazhFrames, 0);
+
+			// +10% урона и остановка таймера на время оглушения соперника
+			Fc::InitMatch(S, 800);
+			S.F[1].NoGuard = 1;
+			for (int32 Frame = 1; Frame <= 100; ++Frame)
+			{
+				uint32 In = 0;
+				if (Frame <= 2) In = Fc::In_K;
+				if (Frame == 6 || Frame == 7) In = (uint32)MidDef.Buttons;
+				Fc::Step(S, Data, In, 0);
+			}
+			TestEqual(TEXT("Кураж: +10% урона"), Fc::kMaxHealth - S.F[1].Health, MidDamage * (100 + Fc::kKurazhDamagePct) / 100);
+			TestTrue(TEXT("Кураж: таймер стоит, пока соперник оглушён"), S.F[0].KurazhFrames >= Fc::kKurazhFrames - 100 + San.Set.Moves[Mid].HitStun);
+
+			// урон через блок: 15% урона приёма
+			Fc::InitMatch(S, 800);
+			for (int32 Frame = 1; Frame <= 60; ++Frame)
+			{
+				uint32 In = 0;
+				if (Frame <= 2) In = Fc::In_K;
+				if (Frame == 6 || Frame == 7) In = (uint32)MidDef.Buttons;
+				Fc::Step(S, Data, In, 0);
+			}
+			TestEqual(TEXT("Кураж: удар заблокирован"), S.F[0].LastHitResult, (int32)Fc::Hr_Block);
+			TestEqual(TEXT("Кураж: урон через блок 15%"), Fc::kMaxHealth - S.F[1].Health, FMath::Max(1, MidDamage * Fc::kKurazhChipPct / 100));
+
+			// «Рывок»: f+К после заблокированного удара сжигает остаток Куража в рывок
+			Fc::InitMatch(S, 800);
+			bool bKDash = false;
+			for (int32 Frame = 1; Frame <= 60; ++Frame)
+			{
+				uint32 In = 0;
+				if (Frame <= 2) In = Fc::In_K;
+				if (Frame == 6 || Frame == 7) In = (uint32)JabDef.Buttons;
+				if (Frame >= 24 && Frame <= 26) In = Fc::In_Right | Fc::In_K;
+				Fc::Step(S, Data, In, 0);
+				bKDash |= (S.F[0].State == Fc::St_Dash && S.F[0].KDash);
+			}
+			TestTrue(TEXT("Кураж: «Рывок» из приёма"), bKDash);
+			TestEqual(TEXT("Кураж: «Рывок» сжигает остаток"), S.F[0].KurazhFrames, 0);
+
+			// «заводила»: попадание включает Кураж без кнопки
+			const FProbe St = Probe(Data, Starter, EDummy::NoGuard);
+			TestEqual(TEXT("заводила попал"), St.Result, (int32)Fc::Hr_Hit);
+			Fc::InitMatch(S, 800);
+			S.F[1].NoGuard = 1;
+			const Fc::MoveDef& StDef = San.Set.Moves[Starter];
+			for (int32 Frame = 1; Frame <= 40; ++Frame) Fc::Step(S, Data, Frame <= 2 ? (DirToRawP1(StDef.Dir) | (uint32)StDef.Buttons) : 0u, 0);
+			TestTrue(TEXT("заводила включил Кураж"), S.F[0].KurazhFrames > 0 && S.F[0].KurazhUsed == 1);
+		}
+	}
+
+	// --- злость и «Последний довод» (раздел 6) ---
+	{
+		const int32 Mid = San.FindIndex(TEXT("SAN_004"));
+		const int32 Low = San.FindIndex(TEXT("SAN_006"));
+		const int32 Dovod = FindFirst(San, [](const Fc::MoveDef& M) { return M.Special == Fc::Sp_Dovod; });
+		if (TestTrue(TEXT("у Сани есть «Последний довод»"), Mid >= 0 && Low >= 0 && Dovod >= 0))
+		{
+			const Fc::MoveDef& MidDef = San.Set.Moves[Mid];
+			const Fc::MoveDef& LowDef = San.Set.Moves[Low];
+			const Fc::MoveDef& DovodDef = San.Set.Moves[Dovod];
+			const int32 MidDamage = San.Rows[Mid].Damage;
+			const uint32 DovodIn = DirToRawP1(DovodDef.Dir) | (uint32)DovodDef.Buttons;
+
+			// на злости (здоровье ниже 25%) урон +10%
+			Fc::MatchState S;
+			Fc::InitMatch(S, 800);
+			S.F[0].Health = 40;
+			S.F[1].NoGuard = 1;
+			for (int32 Frame = 1; Frame <= 40; ++Frame) Fc::Step(S, Data, Frame <= 2 ? (uint32)MidDef.Buttons : 0u, 0);
+			TestEqual(TEXT("злость: +10% урона"), Fc::kMaxHealth - S.F[1].Health, MidDamage * (100 + Fc::kRageDamagePct) / 100);
+
+			// при полном здоровье «Последний довод» недоступен
+			Fc::InitMatch(S, 800);
+			for (int32 Frame = 1; Frame <= 10; ++Frame) Fc::Step(S, Data, Frame <= 2 ? DovodIn : 0u, 0);
+			TestTrue(TEXT("без злости «Последнего довода» нет"), S.F[0].LastMoveIdx != Dovod);
+
+			// раз за раунд; кнопкой «К» — если Кураж уже потрачен
+			Fc::InitMatch(S, 800);
+			S.F[0].Health = 40;
+			S.F[0].KurazhUsed = 1;
+			int32 Starts = 0, PrevStart = -1;
+			for (int32 Frame = 1; Frame <= 260; ++Frame)
+			{
+				const uint32 In = (Frame % 100 == 1 || Frame % 100 == 2) ? (uint32)Fc::In_K : 0u; // три попытки
+				Fc::Step(S, Data, In, kP2CrouchGuard * 0);
+				if (S.F[0].LastMoveIdx == Dovod && S.F[0].LastMoveStart != PrevStart) { ++Starts; PrevStart = S.F[0].LastMoveStart; }
+			}
+			TestEqual(TEXT("«Последний довод» кнопкой К — раз за раунд"), Starts, 1);
+
+			// броня: средний удар соперника не прерывает, урон проходит, довод попадает
+			Fc::InitMatch(S, 800);
+			S.F[0].Health = 40;
+			for (int32 Frame = 1; Frame <= 80; ++Frame)
+			{
+				Fc::Step(S, Data, Frame <= 2 ? DovodIn : 0u, Frame <= 2 ? (uint32)MidDef.Buttons : 0u);
+			}
+			TestEqual(TEXT("броня: урон от среднего удара прошёл"), S.F[0].Health, 40 - MidDamage);
+			TestTrue(TEXT("броня: «Последний довод» не прерван и попал"), S.F[1].Health < Fc::kMaxHealth - 50);
+
+			// низ пробивает броню
+			Fc::InitMatch(S, 800);
+			S.F[0].Health = 40;
+			for (int32 Frame = 1; Frame <= 80; ++Frame)
+			{
+				// игрок 2: d+3 — чистое «вниз» и кнопка
+				Fc::Step(S, Data, Frame <= 2 ? DovodIn : 0u, Frame <= 2 ? (Fc::In_Down | (uint32)LowDef.Buttons) : 0u);
+			}
+			TestEqual(TEXT("низ пробивает броню: довод прерван"), S.F[1].Health, Fc::kMaxHealth);
+			TestTrue(TEXT("низ пробивает броню: урон получен"), S.F[0].Health < 40);
+		}
 	}
 
 	// --- движение: рывок f,f и бэкдэш b,b ---

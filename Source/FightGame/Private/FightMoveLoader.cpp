@@ -40,6 +40,16 @@ namespace
 		return false;
 	}
 
+	bool ParseSpecial(const FString& S, int32& Out)
+	{
+		if (S.IsEmpty()) { Out = Fc::Sp_None; return true; }
+		if (S.Equals(TEXT("starter"), ESearchCase::IgnoreCase)) { Out = Fc::Sp_KurazhStarter; return true; }
+		if (S.Equals(TEXT("koronny"), ESearchCase::IgnoreCase)) { Out = Fc::Sp_Koronny; return true; }
+		if (S.Equals(TEXT("dovod"), ESearchCase::IgnoreCase)) { Out = Fc::Sp_Dovod; return true; }
+		if (S.Equals(TEXT("kurazh"), ESearchCase::IgnoreCase)) { Out = Fc::Sp_NeedsKurazh; return true; }
+		return false;
+	}
+
 	// "d/f+2" -> направление d/f, кнопка 2. "1,2" -> последний шаг связки: кнопка 2.
 	bool ParseInput(const FString& Input, int32& OutButtons, int32& OutDir, int32& OutStance)
 	{
@@ -61,6 +71,7 @@ namespace
 			else if (Token == TEXT("2")) OutButtons |= Fc::In_2;
 			else if (Token == TEXT("3")) OutButtons |= Fc::In_3;
 			else if (Token == TEXT("4")) OutButtons |= Fc::In_4;
+			else if (Token == TEXT("k")) OutButtons |= Fc::In_K;
 			else if (Token == TEXT("f")) OutDir = Fc::Dir_F;
 			else if (Token == TEXT("b")) OutDir = Fc::Dir_B;
 			else if (Token == TEXT("d")) OutDir = Fc::Dir_D;
@@ -159,6 +170,10 @@ bool FFightMoveLibrary::LoadFromCsvFiles(const FString& MovesCsvPath, const FStr
 		M.WallSplat = Row.WallSplat;
 		M.Spin = Row.Spin;
 		M.HitsGround = Row.HitsGround;
+		M.Armor = Row.Armor;
+		M.GrabsCrouch = Row.GrabsCrouch;
+		if (!ParseSpecial(Row.Special, M.Special)) OutErrors.Add(FString::Printf(TEXT("%s: непонятная роль '%s'"), *Id, *Row.Special));
+		if (M.Special == Fc::Sp_NeedsKurazh && M.Parent < 0) OutErrors.Add(FString::Printf(TEXT("%s: роль kurazh бывает только у продолжений"), *Id));
 		M.CancelFrom = Row.CancelFrom;
 		M.CancelTo = Row.CancelTo;
 		if (M.Level == Fc::Lv_Throw && M.BreakButton == 0) OutErrors.Add(FString::Printf(TEXT("%s: у броска нет кнопки вырыва"), *Id));
