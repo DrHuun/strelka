@@ -35,8 +35,10 @@ public:
 	static const TCHAR* ColorName(int32 ColorIndex);
 
 	/** MatchFrame — номер кадра матча: по нему крутятся циклические анимации. Move — текущий приём или nullptr.
-	 *  bHitFlash — бойца только что ударили (идёт хитстоп): он на мгновение светлеет. */
-	void UpdateFromState(const Fc::Fighter& F, int32 MatchFrame, const Fc::MoveDef* Move, bool bHitFlash = false);
+	 *  bHitFlash — бойца только что ударили (идёт хитстоп): он на мгновение светлеет.
+	 *  MoveClip / ClipHitPct — клип приёма и момент удара в нём из таблицы приёмов (столбцы Clip, ClipHit). */
+	void UpdateFromState(const Fc::Fighter& F, int32 MatchFrame, const Fc::MoveDef* Move, bool bHitFlash = false,
+		const FString* MoveClip = nullptr, int32 ClipHitPct = 0);
 
 	bool HasMannequin() const { return Body3D != EBody::Placeholder; }
 
@@ -59,7 +61,10 @@ private:
 	bool LoadQuaternius(const FString& Model);
 	bool LoadEpicMannequin();
 	void UpdatePlaceholder(const Fc::Fighter& F);
-	void UpdateMannequin(const Fc::Fighter& F, int32 MatchFrame, const Fc::MoveDef* Move);
+	void UpdateMannequin(const Fc::Fighter& F, int32 MatchFrame, const Fc::MoveDef* Move, const FString* MoveClip, int32 ClipHitPct);
+	/** Клип по имени из таблицы приёмов; грузится при первом обращении. nullptr — такого клипа у модели нет. */
+	UAnimSequence* NamedClip(const FString& Name);
+	void PoseAnim(UAnimSequence* Anim, float Seconds, bool bLoop, bool bReverse = false);
 	void UpdateAccessories();
 	void ApplyPaint(bool bHitFlash);
 	/** Ставит позу: клип и время в нём. bLoop — по модулю длины клипа; bReverse — клип идёт задом наперёд. */
@@ -85,6 +90,7 @@ private:
 	UPROPERTY(Transient) TObjectPtr<UMaterialInstanceDynamic> Material;
 	UPROPERTY(Transient) TObjectPtr<UAnimSequence> Clips[C_Num];
 	UPROPERTY(Transient) TObjectPtr<UAnimSequence> CurrentClip;
+	UPROPERTY(Transient) TMap<FString, TObjectPtr<UAnimSequence>> NamedClips;
 
 	FLinearColor BaseColor = FLinearColor::White;
 	FLinearColor PaintColors[2] = { FLinearColor::White, FLinearColor::White };

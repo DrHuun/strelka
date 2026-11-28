@@ -57,6 +57,11 @@ struct FFightMoveRow : public FTableRowBase
 	/** Бросок ловит и сидящего. */
 	UPROPERTY(EditAnywhere, Category = "Effect") int32 GrabsCrouch = 0;
 
+	/** Клип приёма — имя анимации из Content/Fighters (Punch_Jab, Kick_Mid...). Пусто — клип подбирается по кнопке. */
+	UPROPERTY(EditAnywhere, Category = "Visual") FString Clip;
+	/** На каком проценте клипа удар достаёт: этот момент совмещается с первым активным кадром. 0 — клип растянут на весь приём. */
+	UPROPERTY(EditAnywhere, Category = "Visual") int32 ClipHit = 0;
+
 	UPROPERTY(EditAnywhere, Category = "Card") FString Notes;
 };
 

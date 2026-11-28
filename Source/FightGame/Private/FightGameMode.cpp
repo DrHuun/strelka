@@ -868,7 +868,8 @@ void AFightGameMode::UpdateActors(float DeltaSeconds, bool bSnapCamera)
 		// боец светлеет на время хитстопа, если ударили его
 		const bool bHitFlash = State.Hitstop > 0 && State.EventFrame >= State.Frame - 20 && State.EventAttacker == 1 - I
 			&& (State.EventResult == Fc::Hr_Hit || State.EventResult == Fc::Hr_Counter);
-		Fighters[I]->UpdateFromState(F, State.Frame, Move, bHitFlash);
+		const FFightMoveRow* Row = (Move && Lib(I).Rows.IsValidIndex(F.MoveIdx)) ? &Lib(I).Rows[F.MoveIdx] : nullptr;
+		Fighters[I]->UpdateFromState(F, State.Frame, Move, bHitFlash, Row ? &Row->Clip : nullptr, Row ? Row->ClipHit : 0);
 	}
 
 	ApplyCostumes();

@@ -166,10 +166,11 @@ bool AFighterActor::LoadQuaternius(const FString& Model)
 	Mannequin->SetSkeletalMesh(Mesh);
 	Mannequin->SetAnimationMode(EAnimationMode::AnimationSingleNode);
 
-	// брови и глаза — отдельные меши на том же скелете: ведём их за телом
+	NamedClips.Reset();
+	// брови, глаза и причёска — отдельные меши на том же скелете: ведём их за телом
 	for (USkeletalMeshComponent* Old : FollowerMeshes) { if (Old) Old->DestroyComponent(); }
 	FollowerMeshes.Reset();
-	for (const TCHAR* Extra : { TEXT("Eyebrows"), TEXT("Eyes") })
+	for (const TCHAR* Extra : { TEXT("Eyebrows"), TEXT("Eyes"), TEXT("Hair") })
 	{
 		USkeletalMesh* ExtraMesh = LoadIfExists<USkeletalMesh>(Dir + Extra);
 		if (!ExtraMesh) continue;
@@ -180,6 +181,15 @@ bool AFighterActor::LoadQuaternius(const FString& Model)
 		Part->RegisterComponent();
 		Part->SetLeaderPoseComponent(Mannequin);
 		FollowerMeshes.Add(Part);
+		// волосы и брови в наборе серые — под окраску: множитель цвета материала glTF
+		if (FCString::Strcmp(Extra, TEXT("Eyes")) != 0)
+		{
+			const FLinearColor HairColor = (Model == TEXT("Female")) ? FLinearColor(0.16f, 0.07f, 0.03f) : FLinearColor(0.3f, 0.22f, 0.12f);
+			for (int32 Slot = 0; Slot < Part->GetNumMaterials(); ++Slot)
+			{
+				if (UMaterialInstanceDynamic* Dye = Part->CreateDynamicMaterialInstance(Slot)) Dye->SetVectorParameterValue(TEXT("BaseColorFactor"), HairColor);
+			}
+		}
 	}
 
 	// материал одежды: кожа + маска куртки, штанов и обуви, цвета задаёт костюм
@@ -209,6 +219,7 @@ bool AFighterActor::LoadEpicMannequin()
 	Mannequin->SetAnimationMode(EAnimationMode::AnimationSingleNode);
 	for (USkeletalMeshComponent* Old : FollowerMeshes) { if (Old) Old->DestroyComponent(); }
 	FollowerMeshes.Reset();
+	NamedClips.Reset();
 	ClothMaterial = nullptr;
 	// краска манекена — параметр «Paint Tint» его материала
 	PaintMaterials.Reset();
@@ -333,9 +344,24 @@ float AFighterActor::ClipLength(EClip Clip) const
 	return Anim ? Anim->GetPlayLength() : 1.f;
 }
 
+UAnimSequence* AFighterActor::NamedClip(const FString& Name)
+{
+	if (Name.IsEmpty() || Body3D != EBody::Quaternius) return nullptr;
+	if (const TObjectPtr<UAnimSequence>* Known = NamedClips.Find(Name)) return Known->Get();
+	UAnimSequence* Anim = LoadIfExists<UAnimSequence>(FString::Printf(TEXT("/Game/Fighters/%s/%s/SkeletalMeshes/%s%s"), *LoadedModel, *LoadedModel, *LoadedModel, *Name));
+	if (Anim) Anim->bForceRootLock = true;
+	else UE_LOG(LogTemp, Warning, TEXT("Клипа '%s' у модели %s нет — приём покажется клипом по умолчанию"), *Name, *LoadedModel);
+	NamedClips.Add(Name, Anim); // отсутствие тоже запоминаем, чтобы не искать каждый кадр
+	return Anim;
+}
+
 void AFighterActor::Pose(EClip Clip, float Seconds, bool bLoop, bool bReverse)
 {
-	UAnimSequence* Anim = Clips[Clip] ? Clips[Clip].Get() : Clips[C_Idle].Get();
+	PoseAnim(Clips[Clip] ? Clips[Clip].Get() : Clips[C_Idle].Get(), Seconds, bLoop, bReverse);
+}
+
+void AFighterActor::PoseAnim(UAnimSequence* Anim, float Seconds, bool bLoop, bool bReverse)
+{
 	if (!Anim) return;
 	if (CurrentClip != Anim)
 	{
@@ -350,7 +376,8 @@ void AFighterActor::Pose(EClip Clip, float Seconds, bool bLoop, bool bReverse)
 	Mannequin->SetPosition(FMath::Clamp(Time, 0.f, FMath::Max(Length - 0.001f, 0.f)), false);
 }
 
-void AFighterActor::UpdateFromState(const Fc::Fighter& F, int32 MatchFrame, const Fc::MoveDef* Move, bool bHitFlash)
+void AFighterActor::UpdateFromState(const Fc::Fighter& F, int32 MatchFrame, const Fc::MoveDef* Move, bool bHitFlash,
+	const FString* MoveClip, int32 ClipHitPct)
 {
 	// Поворот считается из единичного вектора симуляции; float здесь можно — это только картинка.
 	const float Yaw = FMath::RadiansToDegrees(FMath::Atan2((float)F.FaceY, (float)F.FaceX));
@@ -358,7 +385,7 @@ void AFighterActor::UpdateFromState(const Fc::Fighter& F, int32 MatchFrame, cons
 
 	if (Body3D != EBody::Placeholder)
 	{
-		UpdateMannequin(F, MatchFrame, Move);
+		UpdateMannequin(F, MatchFrame, Move, MoveClip, ClipHitPct);
 		UpdateAccessories();
 		if (bHitFlash != bFlashApplied) ApplyPaint(bHitFlash);
 	}
@@ -367,13 +394,16 @@ void AFighterActor::UpdateFromState(const Fc::Fighter& F, int32 MatchFrame, cons
 
 // Поза по номеру кадра: клип выбирается по состоянию, время в клипе — по кадрам симуляции.
 // Так картинка всегда совпадает с хитбоксами и переживает откат: одинаковое состояние — одинаковая поза.
-void AFighterActor::UpdateMannequin(const Fc::Fighter& F, int32 MatchFrame, const Fc::MoveDef* Move)
+void AFighterActor::UpdateMannequin(const Fc::Fighter& F, int32 MatchFrame, const Fc::MoveDef* Move, const FString* MoveClip, int32 ClipHitPct)
 {
 	const float Loop = MatchFrame * kFrame;
 	const bool bFwd = (F.PrevIn & Fc::In_Fwd) != 0, bBack = (F.PrevIn & Fc::In_Back) != 0;
 	const bool bRich = (Body3D == EBody::Quaternius); // есть присед, блок, подъём, перекат
 	float ScaleZ = 1.f;
 	float Lie = 0.f; // 0 — стоит, 1 — уложен поворотом (когда лежачего клипа нет)
+	// Лежачие клипы кладут тело позади корня, а хёртбокс лежачего в симуляции — вокруг точки бойца:
+	// сдвигаем картинку вперёд на столько, на сколько середина тела в клипе уходит назад (измерено в Blender).
+	float LieShiftCm = 0.f;
 	const float kSquash = 0.62f; // запасной «присед» сжатием, если клипа приседа нет
 
 	switch (F.State)
@@ -413,6 +443,23 @@ void AFighterActor::UpdateMannequin(const Fc::Fighter& F, int32 MatchFrame, cons
 		{
 			// Клип растягивается на весь приём: кадр N приёма — доля N / Total клипа.
 			const int32 Total = FMath::Max(Fc::MoveTotalFrames(*Move), 1);
+			if (UAnimSequence* Named = MoveClip ? NamedClip(*MoveClip) : nullptr)
+			{
+				// Клип из таблицы приёмов. Момент удара в клипе совмещается с первым активным кадром:
+				// замах идёт Startup кадров, возврат — всё остальное.
+				const float Length = Named->GetPlayLength();
+				const float Hit = FMath::Clamp(ClipHitPct * 0.01f, 0.f, 0.95f);
+				const int32 Startup = FMath::Clamp(Move->Startup, 1, Total);
+				float T = (float)F.MoveFrame / (float)Total;
+				if (Hit > 0.f)
+				{
+					T = (F.MoveFrame <= Startup)
+						? Hit * (float)F.MoveFrame / (float)Startup
+						: Hit + (1.f - Hit) * (float)(F.MoveFrame - Startup) / (float)FMath::Max(Total - Startup, 1);
+				}
+				PoseAnim(Named, Length * T, false);
+				break;
+			}
 			const bool bLeg = (Move->Buttons & (Fc::In_3 | Fc::In_4)) != 0;
 			EClip Clip = C_Attack1;
 			if (Move->Level == Fc::Lv_Throw) Clip = C_Attack3;
@@ -425,7 +472,8 @@ void AFighterActor::UpdateMannequin(const Fc::Fighter& F, int32 MatchFrame, cons
 		break;
 
 	case Fc::St_ThrowHold:
-		Pose(C_Attack3, FMath::Min(F.StateFrame * kFrame * 1.5f, ClipLength(C_Attack3)), false);
+		if (UAnimSequence* Grab = NamedClip(TEXT("Grab"))) PoseAnim(Grab, Grab->GetPlayLength() * 0.45f, false); // руки на сопернике
+		else Pose(C_Attack3, FMath::Min(F.StateFrame * kFrame * 1.5f, ClipLength(C_Attack3)), false);
 		break;
 
 	case Fc::St_HitStun:
@@ -449,7 +497,9 @@ void AFighterActor::UpdateMannequin(const Fc::Fighter& F, int32 MatchFrame, cons
 	case Fc::St_Spin:
 	case Fc::St_WallSplat:
 	case Fc::St_CrowdBounce:
-		Pose(C_HitHeavy, bRich ? ClipLength(C_HitHeavy) * 0.35f : 0.2f, false);
+		// у Quaternius «тяжёлый» клип — падение навзничь, а закрученный и прибитый к стене стоят: берём удар в голову
+		if (bRich) Pose(C_HitMedium, ClipLength(C_HitMedium) * 0.4f, false);
+		else Pose(C_HitHeavy, 0.2f, false);
 		break;
 
 	case Fc::St_Recover:
@@ -462,14 +512,18 @@ void AFighterActor::UpdateMannequin(const Fc::Fighter& F, int32 MatchFrame, cons
 
 	case Fc::St_Down:
 	case Fc::St_KO:
-		if (bRich) Pose(C_Death, 100.f, false); // последний кадр падения — лежит
+		if (bRich)
+		{
+			if (F.State == Fc::St_KO) { Pose(C_Death, 100.f, false); LieShiftCm = 47.f; } // последний кадр падения
+			else { Pose(C_GetUp, 0.f, false); LieShiftCm = 16.f; }                        // первый кадр подъёма — подъём начнётся без скачка
+		}
 		else { Pose(C_Idle, 0.f, false); Lie = 1.f; }
 		break;
 
 	case Fc::St_GetUp:
 	{
 		const float T = FMath::Clamp((float)F.StateFrame / (float)Fc::kGetUpFrames, 0.f, 1.f);
-		if (bRich) Pose(C_GetUp, ClipLength(C_GetUp) * T, false);
+		if (bRich) { Pose(C_GetUp, ClipLength(C_GetUp) * T, false); LieShiftCm = 16.f * (1.f - T); }
 		else { Pose(C_Idle, 0.f, false); Lie = 1.f - T; }
 		break;
 	}
@@ -484,7 +538,7 @@ void AFighterActor::UpdateMannequin(const Fc::Fighter& F, int32 MatchFrame, cons
 	// Запасной способ уложить фигуру, когда лежачего клипа нет: поворот вокруг поперечной оси.
 	const FQuat Upright = FRotator(0.f, -90.f, 0.f).Quaternion();
 	const FQuat Lying = FQuat(FVector::YAxisVector, -HALF_PI) * Upright;
-	Mannequin->SetRelativeLocationAndRotation(FMath::Lerp(FVector::ZeroVector, FVector(90.f, 0.f, 22.f), Lie), FQuat::Slerp(Upright, Lying, Lie));
+	Mannequin->SetRelativeLocationAndRotation(FMath::Lerp(FVector(LieShiftCm, 0.f, 0.f), FVector(90.f, 0.f, 22.f), Lie), FQuat::Slerp(Upright, Lying, Lie));
 }
 
 void AFighterActor::UpdatePlaceholder(const Fc::Fighter& F)

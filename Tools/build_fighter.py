@@ -1,15 +1,21 @@
 # Blender (5.x) script: turns a Quaternius CC0 base character plus the Universal Animation Library
 # into one GLB for Unreal, and paints clothing masks from the skeleton weights.
 #
-#   blender -b -P build_fighter.py -- <character.gltf> <UAL1.glb> <UAL2.glb> <out_dir> <Name>
+#   blender -b -P build_fighter.py -- <character.gltf> <UAL1.glb> <UAL2.glb> <out_dir> <Name> [<hair.gltf>]
 #
 # Output: <out_dir>/<Name>.glb (mesh + skeleton + fight clips), <Name>_Mask<N>.png (R jacket, G trousers,
 # B shoes), <Name>_Preview.png (a quick render to check the clothing without opening Unreal).
+#
+# The free libraries have no kicks, knees or grabs, so those clips are authored here from key poses
+# (see OWN_CLIPS): each pose is "aim this bone along this direction", the keys are interpolated.
 import bpy, os, sys, math
 import numpy as np
+from mathutils import Vector, Matrix
 
 argv = sys.argv[sys.argv.index('--') + 1:]
 CHAR, UAL1, UAL2, OUT, NAME = argv[:5]
+HAIR = argv[5] if len(argv) > 5 else ''
+OUT = os.path.abspath(OUT)   # Blender resolves relative image paths against its own folder
 os.makedirs(OUT, exist_ok=True)
 
 # clips the fight needs; everything else in the libraries (farming, swimming, pistols...) is left out
@@ -23,9 +29,35 @@ WANTED = [
 bpy.ops.wm.read_factory_settings(use_empty=True)
 bpy.ops.import_scene.gltf(filepath=CHAR)
 arm = next(o for o in bpy.context.scene.objects if o.type == 'ARMATURE')
+for junk in [o for o in bpy.context.scene.objects if o.type == 'MESH' and o.parent is None]:
+    bpy.data.objects.remove(junk, do_unlink=True)   # a stray helper sphere ships inside the source file
 meshes = [o for o in bpy.context.scene.objects if o.type == 'MESH']
 body = max(meshes, key=lambda o: len(o.data.vertices))
 print('BODY', body.name, 'verts', len(body.data.vertices), 'meshes', [m.name for m in meshes])
+
+# ---------------------------------------------------------------- hair
+# The hairstyles ship skinned to a copy of the same skeleton: move the mesh onto our armature and line it
+# up with this character's head bone (the female head sits lower than the male one).
+if HAIR:
+    before = set(bpy.context.scene.objects)
+    bpy.ops.import_scene.gltf(filepath=HAIR)
+    new = set(bpy.context.scene.objects) - before
+    hair_arm = next(o for o in new if o.type == 'ARMATURE')
+    hair = next(o for o in new if o.type == 'MESH' and o.parent == hair_arm)
+    delta = arm.data.bones['Head'].head_local - hair_arm.data.bones['Head'].head_local
+    for v in hair.data.vertices:
+        v.co += delta
+    hair.parent = arm
+    for mod in hair.modifiers:
+        if mod.type == 'ARMATURE':
+            mod.object = arm
+    hair.name = 'Hair'
+    hair.data.name = 'Hair'
+    for o in new:
+        if o is not hair:
+            bpy.data.objects.remove(o, do_unlink=True)
+    meshes.append(hair)
+    print('HAIR', os.path.basename(HAIR), 'verts', len(hair.data.vertices), 'head offset', tuple(round(c, 3) for c in delta))
 
 # ---------------------------------------------------------------- animations
 for lib in (UAL1, UAL2):
@@ -64,13 +96,228 @@ for want in WANTED:
             if (fc.data_path.endswith('.location') and not keep_translation) or fc.data_path.endswith('.scale'):
                 bag.fcurves.remove(fc)
                 removed += 1
+    found.append(want)
+print('CLIPS', len(found), found)
+
+# ---------------------------------------------------------------- own clips: kicks, knee, sweep, uppercut, grab
+scene = bpy.context.scene
+FPS = scene.render.fps
+F, U, R = Vector((0, -1, 0)), Vector((0, 0, 1)), Vector((-1, 0, 0))   # the character faces -Y; its right is -X
+
+
+def use_action(act):
+    arm.animation_data.action = act
+    if act is not None and hasattr(arm.animation_data, 'action_slot') and getattr(act, 'slots', None):
+        arm.animation_data.action_slot = act.slots[0]
+
+
+def bone_world(name):
+    return (arm.matrix_world @ arm.pose.bones[name].matrix).translation.copy()
+
+
+# measurements for the game: where in each library clip the blow lands, and where the body ends up lying
+for clip in ('Punch_Jab', 'Punch_Cross', 'Melee_Hook', 'Sword_Attack', 'OverhandThrow'):
+    act = bpy.data.actions.get(clip)
+    if not act:
+        continue
+    use_action(act)
+    f0, f1 = int(act.frame_range[0]), int(act.frame_range[1])
+    best, best_f = -1e9, f0
+    for f in range(f0, f1 + 1):
+        scene.frame_set(f)
+        reach = max(-bone_world('hand_l').y, -bone_world('hand_r').y)
+        if reach > best:
+            best, best_f = reach, f
+    print('HITFRAC %s %.2f reach %.2f' % (clip, (best_f - f0) / max(f1 - f0, 1), best))
+for clip, at_end in (('Death01', True), ('LayToIdle', False), ('Hit_Knockback', True)):
+    act = bpy.data.actions.get(clip)
+    if not act:
+        continue
+    use_action(act)
+    scene.frame_set(int(act.frame_range[1] if at_end else act.frame_range[0]))
+    print('LIE %s pelvis %s head %s foot %s' % (clip, tuple(round(c, 2) for c in bone_world('pelvis')),
+          tuple(round(c, 2) for c in bone_world('Head')), tuple(round(c, 2) for c in bone_world('foot_l'))))
+
+# every own clip starts and ends in the first frame of the idle stance
+idle = bpy.data.actions['Idle_Loop']
+use_action(idle)
+scene.frame_set(int(idle.frame_range[0]))
+bpy.context.view_layer.update()
+BASE = {pb.name: pb.matrix_basis.copy() for pb in arm.pose.bones}
+use_action(None)
+
+
+def refresh():
+    bpy.context.view_layer.update()
+
+
+def turn(bone, axis, degrees):
+    """Rotate a bone (and everything below it) about a world axis through the bone's head."""
+    pb = arm.pose.bones[bone]
+    m = pb.matrix.copy()
+    head = Matrix.Translation(m.translation)
+    pb.matrix = head @ Matrix.Rotation(math.radians(degrees), 4, axis) @ head.inverted() @ m
+    refresh()
+
+
+def aim(bone, direction):
+    """Point a bone along a world direction by the shortest arc."""
+    pb = arm.pose.bones[bone]
+    m = pb.matrix.copy()
+    current = (m.to_3x3() @ Vector((0, 1, 0))).normalized()
+    q = current.rotation_difference(Vector(direction).normalized())
+    head = Matrix.Translation(m.translation)
+    pb.matrix = head @ q.to_matrix().to_4x4() @ head.inverted() @ m
+    refresh()
+
+
+def guard(side_scale=1.0):
+    """Both fists up in front of the chest."""
+    for side, out in (('l', -R), ('r', R)):
+        aim('upperarm_' + side, -U + F * 0.45 + out * 0.25)
+        aim('lowerarm_' + side, U + F * 0.55 - out * 0.3 * side_scale)
+
+
+def pose_kick_mid(k):          # k: 0 chamber, 1 full extension
+    turn('pelvis', Vector((1, 0, 0)), -6 - 8 * k)             # hips forward, shoulders back
+    guard()
+    aim('thigh_r', F + U * (0.25 - 0.2 * k))
+    aim('calf_r', (F * 0.15 - U) if k < 0.5 else (F + U * 0.03))
+    aim('foot_r', F * 0.3 - U if k < 0.5 else F * 0.5 + U)
+
+
+def pose_kick_high(k):
+    turn('pelvis', Vector((0, 0, 1)), 35 + 45 * k)            # the hip turns over
+    turn('spine_01', Vector((0, 0, 1)), -(20 + 30 * k))       # the shoulders stay on the opponent
+    turn('spine_01', Vector((0, 1, 0)), -(8 + 14 * k))        # lean away from the kicking leg
+    guard()
+    aim('thigh_r', F + U * (0.35 + 0.45 * k) + R * (0.5 - 0.5 * k))
+    aim('calf_r', (R * 0.6 - U * 0.6 - F * 0.2) if k < 0.5 else (F + U * 0.85))
+    aim('thigh_l', -U + R * 0.05)                              # the standing leg stays under the body
+
+
+def pose_kick_low(k):
+    turn('pelvis', Vector((0, 0, 1)), 20 + 25 * k)
+    turn('spine_01', Vector((0, 0, 1)), -(10 + 20 * k))
+    guard()
+    aim('thigh_r', F * (0.5 + 0.4 * k) - U + R * (0.4 - 0.4 * k))
+    aim('calf_r', (-F * 0.5 - U + R * 0.3) if k < 0.5 else (F * 0.8 - U * 0.75))
+    aim('thigh_l', F * 0.25 - U)
+    aim('calf_l', -F * 0.3 - U)
+
+
+def pose_sweep(k):
+    turn('pelvis', Vector((0, 0, 1)), 15 + 30 * k)
+    turn('spine_01', Vector((1, 0, 0)), 22)                    # lean forward over the bent knee
+    turn('spine_01', Vector((0, 0, 1)), -(10 + 20 * k))
+    guard()
+    aim('upperarm_l', -U + F * 0.3 - R * 0.5)                  # the left hand goes towards the floor
+    aim('lowerarm_l', -U + F * 0.2)
+    aim('thigh_l', F - U * 0.25 - R * 0.35)                    # deep squat on the left leg
+    aim('calf_l', -F * 0.75 - U)
+    aim('foot_l', F - U * 0.6)
+    aim('thigh_r', F * (0.6 + 0.4 * k) - U * 0.2 + R * (0.8 - 0.7 * k))
+    aim('calf_r', F * (0.4 + 0.6 * k) - U * 0.12 + R * (0.6 - 0.6 * k))
+    aim('foot_r', F + U * 0.2)
+
+
+def pose_knee(k):
+    turn('pelvis', Vector((1, 0, 0)), -4 - 10 * k)
+    guard()
+    aim('upperarm_l', F + U * 0.1 - R * 0.2)                   # hands pull the opponent onto the knee
+    aim('lowerarm_l', F * 0.6 - U * (0.2 + 0.6 * k) + R * 0.3)
+    aim('upperarm_r', F + U * 0.1 + R * 0.2)
+    aim('lowerarm_r', F * 0.6 - U * (0.2 + 0.6 * k) - R * 0.3)
+    aim('thigh_r', F + U * (0.05 + 0.6 * k))
+    aim('calf_r', -U - F * (0.5 - 0.2 * k))
+    aim('foot_r', -U - F * 0.3)
+
+
+def pose_uppercut(k):          # 0 dip, 1 the fist is up
+    turn('pelvis', Vector((0, 0, 1)), -25 + 60 * k)
+    turn('spine_01', Vector((1, 0, 0)), 18 - 30 * k)
+    guard()
+    if k < 0.5:
+        aim('upperarm_r', -U - F * 0.25 + R * 0.2)
+        aim('lowerarm_r', F - U * 0.15)
+        aim('thigh_l', F * 0.3 - U)
+        aim('calf_l', -F * 0.35 - U)
+        aim('thigh_r', F * 0.25 - U + R * 0.1)
+        aim('calf_r', -F * 0.4 - U)
+    else:
+        aim('upperarm_r', F * 0.8 + U * 0.55 + R * 0.1)
+        aim('lowerarm_r', U + F * 0.15)
+
+
+def pose_grab(k):              # 0 reach, 1 clinch
+    turn('pelvis', Vector((1, 0, 0)), 6 + 6 * k)
+    for side, out in (('l', -R), ('r', R)):
+        aim('upperarm_' + side, F + U * 0.05 + out * (0.45 - 0.3 * k))
+        aim('lowerarm_' + side, (F + out * 0.1) if k < 0.5 else (F * 0.7 - out * 0.7 + U * 0.15))
+    aim('thigh_l', F * 0.45 - U)                               # a step in
+    aim('calf_l', -F * 0.2 - U)
+    aim('thigh_r', -F * 0.3 - U)
+    aim('calf_r', -F * 0.25 - U)
+
+
+# name -> (pose function, frames of: chamber, hit, hold end, return to chamber, total); 30 keys per second
+OWN_CLIPS = {
+    'Kick_Mid': (pose_kick_mid, 7, 12, 15, 21, 30),
+    'Kick_High': (pose_kick_high, 7, 12, 15, 21, 30),
+    'Kick_Low': (pose_kick_low, 7, 12, 14, 20, 30),
+    'Sweep': (pose_sweep, 8, 14, 17, 24, 34),
+    'Knee': (pose_knee, 6, 11, 14, 19, 28),
+    'Uppercut': (pose_uppercut, 6, 11, 14, 20, 30),
+    'Grab': (pose_grab, 6, 11, 16, 22, 30),
+}
+
+
+def build_pose(fn, k, plant='foot_l'):
+    for pb in arm.pose.bones:
+        pb.matrix_basis = BASE[pb.name]
+    refresh()
+    anchor = arm.pose.bones[plant].matrix.translation.copy()
+    if fn:
+        fn(k)
+        # the standing foot stays where it was: the whole body moves by the difference
+        pelvis = arm.pose.bones['pelvis']
+        pelvis.matrix = Matrix.Translation(anchor - arm.pose.bones[plant].matrix.translation) @ pelvis.matrix
+        refresh()
+    return {pb.name: (pb.location.copy(), pb.rotation_quaternion.copy()) for pb in arm.pose.bones}
+
+
+for clip, (fn, t_chamber, t_hit, t_hold, t_back, t_end) in OWN_CLIPS.items():
+    rest, chamber, hit = build_pose(None, 0), build_pose(fn, 0.0), build_pose(fn, 1.0)
+    keys = [(0, rest), (t_chamber, chamber), (t_hit, hit), (t_hold, hit), (t_back, chamber), (t_end, rest)]
+    act = bpy.data.actions.new(clip)
+    use_action(act)
+    last = {}
+    for frame30, pose in keys:
+        frame = round(frame30 * FPS / 30.0)
+        for pb in arm.pose.bones:
+            loc, quat = pose[pb.name]
+            quat = quat.copy()
+            if pb.name in last and last[pb.name].dot(quat) < 0:
+                quat.negate()                                  # keep the interpolation on the short way round
+            last[pb.name] = quat
+            pb.rotation_quaternion = quat
+            pb.keyframe_insert('rotation_quaternion', frame=frame)
+            if pb.name == 'pelvis':
+                pb.location = loc
+                pb.keyframe_insert('location', frame=frame)
+    use_action(None)
+    found.append(clip)
+    print('OWN CLIP %s hit at %.2f' % (clip, t_hit / t_end))
+for pb in arm.pose.bones:
+    pb.matrix_basis = BASE[pb.name]
+
+for want in found:
+    act = bpy.data.actions[want]
     track = arm.animation_data.nla_tracks.new()
     track.name = want
     strip = track.strips.new(want, int(act.frame_range[0]), act)
     if hasattr(strip, 'action_slot') and getattr(act, 'slots', None):
         strip.action_slot = act.slots[0]
-    found.append(want)
-print('CLIPS', len(found), found)
 
 # ---------------------------------------------------------------- clothing masks
 mesh = body.data
@@ -202,13 +449,13 @@ try:
         out = out * (1 - a) + np.array(colour) * np.clip(lum, 0.5, 1.4) * a
     tex_node.image = save_png(np.clip(out, 0, 1), os.path.join(OUT, NAME + '_PreviewTexture.png'))
 
-    arm.animation_data.action = bpy.data.actions.get('Punch_Jab')
+    arm.animation_data.action = bpy.data.actions.get(os.environ.get('PREVIEW_CLIP', 'Punch_Jab'))
     if hasattr(arm.animation_data, 'action_slot') and arm.animation_data.action and getattr(arm.animation_data.action, 'slots', None):
         arm.animation_data.action_slot = arm.animation_data.action.slots[0]
     for t in arm.animation_data.nla_tracks:
         t.mute = True
     scene = bpy.context.scene
-    scene.frame_set(8)
+    scene.frame_set(int(os.environ.get('PREVIEW_FRAME', '8')))
     cam_data = bpy.data.cameras.new('Cam')
     cam = bpy.data.objects.new('Cam', cam_data)
     scene.collection.objects.link(cam)
@@ -226,5 +473,14 @@ try:
     scene.render.filepath = os.path.join(OUT, NAME + '_Preview.png')
     bpy.ops.render.render(write_still=True)
     print('PREVIEW', scene.render.filepath)
+    # contact sheet of the own clips at the moment of the hit, from the side
+    cam.location = (4.2, -0.3, 1.0)
+    cam.rotation_euler = (math.radians(90), 0, math.radians(90))
+    scene.render.resolution_x, scene.render.resolution_y = 560, 640
+    for clip, spec in OWN_CLIPS.items():
+        use_action(bpy.data.actions[clip])
+        scene.frame_set(round(spec[2] * FPS / 30.0))
+        scene.render.filepath = os.path.join(OUT, 'own', '%s_%s.png' % (NAME, clip))
+        bpy.ops.render.render(write_still=True)
 except Exception as e:
     print('PREVIEW FAILED', repr(e))
