@@ -95,26 +95,33 @@ namespace Fc
 		F.PrevIn = (int32_t)Rel;
 	}
 
-	static int32_t FindRootMove(const MoveSet& Moves, int32_t Buttons, int32_t Dir)
+	static int32_t FindRootMove(const MoveSet& Moves, int32_t Buttons, int32_t Dir, int32_t Stance)
 	{
 		for (int32_t I = 0; I < Moves.Num; ++I)
 		{
 			const MoveDef& M = Moves.Moves[I];
-			if (M.Parent < 0 && M.Buttons == Buttons && M.Dir == Dir) return I;
+			if (M.Parent < 0 && M.Buttons == Buttons && M.Stance == Stance && M.Dir == Dir) return I;
 		}
 		return -1;
 	}
 
-	static int32_t FindRootMoveWithFallback(const MoveSet& Moves, int32_t Buttons, int32_t Dir)
+	int32_t FindMoveForInput(const MoveSet& Moves, int32_t Buttons, int32_t Dir, int32_t Stance)
 	{
-		int32_t Idx = FindRootMove(Moves, Buttons, Dir);
+		// Приёмы из особого положения (FC / WS / лёжа) направления обычно не требуют.
+		if (Stance != Sn_Stand)
+		{
+			int32_t Idx = FindRootMove(Moves, Buttons, Dir, Stance);
+			if (Idx < 0) Idx = FindRootMove(Moves, Buttons, Dir_N, Stance);
+			if (Idx >= 0 || Stance == Sn_Grounded) return Idx; // лёжа обычные приёмы недоступны
+		}
+		int32_t Idx = FindRootMove(Moves, Buttons, Dir, Sn_Stand);
 		// d/b без своего приёма читается как d; всё остальное — как нейтраль.
-		if (Idx < 0 && Dir == Dir_DB) Idx = FindRootMove(Moves, Buttons, Dir_D);
-		if (Idx < 0 && Dir != Dir_N) Idx = FindRootMove(Moves, Buttons, Dir_N);
+		if (Idx < 0 && Dir == Dir_DB) Idx = FindRootMove(Moves, Buttons, Dir_D, Sn_Stand);
+		if (Idx < 0 && Dir != Dir_N) Idx = FindRootMove(Moves, Buttons, Dir_N, Sn_Stand);
 		return Idx;
 	}
 
-	int32_t SelectBufferedMove(Fighter& F, const MoveSet& Moves)
+	int32_t SelectBufferedMove(Fighter& F, const MoveSet& Moves, int32_t Stance)
 	{
 		// самая свежая кнопка в буфере
 		int32_t Newest = -1;
@@ -133,11 +140,11 @@ namespace Fc
 
 		const int32_t Dir = F.PressDir[Newest];
 		int32_t Used = Mask;
-		int32_t Idx = FindRootMoveWithFallback(Moves, Mask, Dir);
+		int32_t Idx = FindMoveForInput(Moves, Mask, Dir, Stance);
 		if (Idx < 0 && Mask != BtnBit(Newest))
 		{
 			Used = BtnBit(Newest);
-			Idx = FindRootMoveWithFallback(Moves, Used, Dir);
+			Idx = FindMoveForInput(Moves, Used, Dir, Stance);
 		}
 		if (Idx < 0) return -1;
 

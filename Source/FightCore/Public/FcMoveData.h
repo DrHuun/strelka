@@ -1,4 +1,5 @@
-// FightCore — данные приёмов. Приёмы приходят снаружи (CSV), код симуляции их только читает.
+// FightCore — неизменяемые данные матча: приёмы бойцов и схема арены.
+// Приходят снаружи (CSV), код симуляции их только читает. В состояние матча не входят.
 #pragma once
 
 #include "FcTypes.h"
@@ -7,6 +8,7 @@ namespace Fc
 {
 	constexpr int32_t kMaxMoves = 64;
 	constexpr int32_t kMaxHitboxes = 4;
+	constexpr int32_t kMaxWalls = 16;
 
 	// Хитбокс-капсула в системе бойца: X — вперёд, Y — вправо, Z — вверх, мм.
 	// Кадры — номера кадров приёма (1 = первый). From = To = 0 означает «все активные кадры».
@@ -23,7 +25,8 @@ namespace Fc
 
 		int32_t Buttons;     // маска In_1..In_4
 		int32_t Dir;         // EDir: направление в момент нажатия (Dir_N — без требования)
-		int32_t Parent;      // индекс приёма, из которого это продолжение связки; -1 — корневой
+		int32_t Stance;      // EStance: стоя / FC / WS / лёжа
+		int32_t Parent;      // индекс приёма, из которого это продолжение (связка или цепной бросок); -1 — корневой
 		int32_t Level;       // ELevel
 		int32_t Damage;
 
@@ -44,18 +47,42 @@ namespace Fc
 		int32_t LaunchVel;   // мм/кадр вверх
 		int32_t Homing;      // самонаведение: доворачивается весь стартап
 		int32_t LowStance;   // боец во время приёма сидит (верхние проходят над ним)
-		int32_t BreakButton; // In_1 или In_2 — чем вырывается бросок
+		int32_t BreakButton; // In_1, In_2 или In_1|In_2 — чем вырывается бросок
 		int32_t CancelFrom;  // окно отмены в продолжение связки, кадры приёма
 		int32_t CancelTo;
+		int32_t WallSplat;   // у стены прибивает соперника («Вмазка»)
+		int32_t Spin;        // в воздушном комбо закручивает соперника («Подкрут»), раз за комбо
+		int32_t HitsGround;  // достаёт лежачего
 
 		int32_t NumHitboxes;
 		HitboxDef Hitboxes[kMaxHitboxes];
 	};
 
+	// Набор приёмов и параметры одного бойца.
 	struct MoveSet
 	{
 		int32_t Num;
+		int32_t DamageTakenPct; // коэффициент получаемого урона, 100 = обычный
+		int32_t WalkFwd;        // мм/кадр
+		int32_t WalkBack;
 		MoveDef Moves[kMaxMoves];
+	};
+
+	// Стена — отрезок A->B на полу; арена — слева от него (обход против часовой стрелки).
+	struct WallDef { int32_t Ax, Ay, Bx, By; };
+
+	// Упрощённая схема арены для симуляции (ТЗ, раздел 9): отрезки стен и/или круглая граница без стены.
+	struct ArenaDef
+	{
+		int32_t Radius;    // > 0 — открытая арена: бойцов просто не выпускает за круг
+		int32_t NumWalls;
+		WallDef Walls[kMaxWalls];
+	};
+
+	struct MatchData
+	{
+		const MoveSet* Moves[2];
+		const ArenaDef* Arena;
 	};
 
 	inline int32_t MoveTotalFrames(const MoveDef& M) { return M.Startup + M.Active - 1 + M.Recovery; }
@@ -63,4 +90,21 @@ namespace Fc
 	// Преимущество N при попадании первым активным кадром <=> оглушение = N + (Active - 1) + Recovery.
 	inline int32_t StunFromAdvantage(const MoveDef& M, int32_t Advantage) { return Advantage + M.Active - 1 + M.Recovery; }
 	inline int32_t AdvantageFromStun(const MoveDef& M, int32_t Stun) { return Stun - (M.Active - 1) - M.Recovery; }
+
+	inline void MakeOpenArena(ArenaDef& A, int32_t RadiusMm)
+	{
+		std::memset(&A, 0, sizeof(ArenaDef));
+		A.Radius = RadiusMm;
+	}
+
+	// Квадратная закрытая арена со стороной 2 * HalfMm.
+	inline void MakeBoxArena(ArenaDef& A, int32_t HalfMm)
+	{
+		std::memset(&A, 0, sizeof(ArenaDef));
+		A.NumWalls = 4;
+		A.Walls[0] = WallDef{ -HalfMm, -HalfMm,  HalfMm, -HalfMm };
+		A.Walls[1] = WallDef{  HalfMm, -HalfMm,  HalfMm,  HalfMm };
+		A.Walls[2] = WallDef{  HalfMm,  HalfMm, -HalfMm,  HalfMm };
+		A.Walls[3] = WallDef{ -HalfMm,  HalfMm, -HalfMm, -HalfMm };
+	}
 }

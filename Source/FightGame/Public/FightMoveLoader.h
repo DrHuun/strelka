@@ -11,8 +11,18 @@ struct FIGHTGAME_API FFightMoveLibrary
 	/** Карточки приёмов; индекс совпадает с индексом в Set.Moves. */
 	TArray<FFightMoveRow> Rows;
 	TArray<FString> Ids;
+	FString FighterId;
+	FString FighterName;
 
-	FFightMoveLibrary() { FMemory::Memzero(Set); }
+	FFightMoveLibrary() { ResetSet(); }
+
+	void ResetSet()
+	{
+		FMemory::Memzero(Set);
+		Set.DamageTakenPct = 100;
+		Set.WalkFwd = 30;
+		Set.WalkBack = 24;
+	}
 
 	int32 FindIndex(const FString& Id) const { return Ids.IndexOfByKey(Id); }
 
@@ -21,4 +31,12 @@ struct FIGHTGAME_API FFightMoveLibrary
 
 	/** Content/Data/Moves_<Fighter>.csv и Hitboxes_<Fighter>.csv. */
 	bool LoadFighter(const FString& FighterFileName, TArray<FString>& OutErrors);
+};
+
+/** Все бойцы из Content/Data/Fighters.csv. */
+struct FIGHTGAME_API FFightRoster
+{
+	TArray<FFightMoveLibrary> Fighters;
+
+	bool Load(TArray<FString>& OutErrors);
 };

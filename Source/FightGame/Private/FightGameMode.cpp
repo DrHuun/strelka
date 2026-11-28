@@ -30,7 +30,11 @@ namespace
 {
 	const double kStepSeconds = 1.0 / Fc::kTickRate;
 	const int32 kMaxStepsPerTick = 4;
-	const int32 kKoResetFrames = 150;
+	const int32 kMatchOverFrames = 300;      // сколько висит итог матча перед новым
+	const int32 kArenaHalfMm = 8000;         // закрытая арена 16 x 16 м (ТЗ: 16–24 м)
+	const int32 kWallResetOffsetMm = 6450;   // «сброс к стене»: игрок 2 в 25 см от правой стены
+	const int32 kRoundSeconds = 60;
+	const int32 kRoundsToWin = 2;
 
 	const TCHAR* StateName(int32 State)
 	{
@@ -50,6 +54,10 @@ namespace
 		case Fc::St_Thrown:    return TEXT("в захвате");
 		case Fc::St_Recover:   return TEXT("восстановление");
 		case Fc::St_KO:        return TEXT("нокаут");
+		case Fc::St_GetUp:     return TEXT("встаёт");
+		case Fc::St_Roll:      return TEXT("перекат");
+		case Fc::St_Spin:      return TEXT("закручен (Подкрут)");
+		case Fc::St_WallSplat: return TEXT("прибит к стене (Вмазка)");
 		default:               return TEXT("?");
 		}
 	}
@@ -92,6 +100,16 @@ AFightGameMode::AFightGameMode()
 	DefaultPawnClass = nullptr; // бойцами управляет симуляция, пешки не нужны
 	HUDClass = nullptr;
 	FMemory::Memzero(State);
+	Fc::MakeBoxArena(Arena, kArenaHalfMm);
+}
+
+Fc::MatchData AFightGameMode::MakeData() const
+{
+	Fc::MatchData Data;
+	Data.Moves[0] = &Lib(0).Set;
+	Data.Moves[1] = &Lib(1).Set;
+	Data.Arena = &Arena;
+	return Data;
 }
 
 // ---------------------------------------------------------------------------- запуск
@@ -100,14 +118,24 @@ void AFightGameMode::BeginPlay()
 {
 	Super::BeginPlay();
 
-	Moves.LoadFighter(TEXT("Sanya"), LoadErrors);
+	Roster.Load(LoadErrors);
+	if (Roster.Fighters.Num() == 0)
+	{
+		// без данных играть нельзя, но и падать незачем: пустой боец, ошибка на экране
+		LoadErrors.Add(TEXT("Ростер пуст: проверьте Content/Data/Fighters.csv"));
+		Roster.Fighters.AddDefaulted();
+	}
 	for (const FString& Error : LoadErrors) UE_LOG(LogFight, Error, TEXT("Данные приёмов: %s"), *Error);
-	UE_LOG(LogFight, Display, TEXT("Загружено приёмов: %d"), Moves.Set.Num);
-
-	Fc::InitMatch(State);
+	for (const FFightMoveLibrary& Fighter : Roster.Fighters)
+	{
+		UE_LOG(LogFight, Display, TEXT("Боец %s: приёмов %d"), *Fighter.FighterName, Fighter.Set.Num);
+	}
 
 	bDemo = FParse::Param(FCommandLine::Get(), TEXT("FightDemo"));
 	DemoStartTime = FPlatformTime::Seconds();
+	if (bDemo && Roster.Fighters.Num() > 1) FighterChoice[1] = 1;
+
+	ResetMatch();
 
 	if (GEngine) GEngine->SetMaxFPS(60.f); // рендер не обязан быть 60, но так шаг симуляции ложится кадр в кадр
 
@@ -153,21 +181,41 @@ void AFightGameMode::EndPlay(const EEndPlayReason::Type EndPlayReason)
 void AFightGameMode::SpawnStage()
 {
 	UWorld* World = GetWorld();
+	UStaticMesh* Plane = LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Plane.Plane"));
+	UStaticMesh* Cube = LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Cube.Cube"));
+	UMaterialInterface* BaseMaterial = LoadObject<UMaterialInterface>(nullptr, TEXT("/Engine/BasicShapes/BasicShapeMaterial.BasicShapeMaterial"));
+
+	auto SpawnBlock = [&](UStaticMesh* Mesh, const FVector& Location, const FRotator& Rotation, const FVector& Scale, const FLinearColor& Color)
+	{
+		AStaticMeshActor* Actor = World->SpawnActor<AStaticMeshActor>(Location, Rotation);
+		if (!Actor) return;
+		UStaticMeshComponent* Comp = Actor->GetStaticMeshComponent();
+		Comp->SetMobility(EComponentMobility::Movable);
+		Comp->SetStaticMesh(Mesh);
+		Comp->SetCollisionEnabled(ECollisionEnabled::NoCollision); // коллизии — только в симуляции
+		Actor->SetActorScale3D(Scale);
+		if (BaseMaterial)
+		{
+			UMaterialInstanceDynamic* Material = UMaterialInstanceDynamic::Create(BaseMaterial, Actor);
+			Material->SetVectorParameterValue(TEXT("Color"), Color);
+			Comp->SetMaterial(0, Material);
+		}
+	};
 
 	// пол: плоскость 40 x 40 м
-	if (AStaticMeshActor* Floor = World->SpawnActor<AStaticMeshActor>(FVector::ZeroVector, FRotator::ZeroRotator))
+	SpawnBlock(Plane, FVector::ZeroVector, FRotator::ZeroRotator, FVector(40.f, 40.f, 1.f), FLinearColor(0.16f, 0.16f, 0.18f));
+
+	// Стены — картинка по схеме арены из симуляции. Низкий бортик, чтобы не закрывать бойцов от камеры;
+	// полную высоту стены показывает отладочная отрисовка.
+	for (int32 W = 0; W < Arena.NumWalls; ++W)
 	{
-		UStaticMeshComponent* Mesh = Floor->GetStaticMeshComponent();
-		Mesh->SetMobility(EComponentMobility::Movable);
-		Mesh->SetStaticMesh(LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Plane.Plane")));
-		Mesh->SetCollisionEnabled(ECollisionEnabled::NoCollision);
-		Floor->SetActorScale3D(FVector(40.f, 40.f, 1.f));
-		if (UMaterialInterface* Parent = LoadObject<UMaterialInterface>(nullptr, TEXT("/Engine/BasicShapes/BasicShapeMaterial.BasicShapeMaterial")))
-		{
-			UMaterialInstanceDynamic* Material = UMaterialInstanceDynamic::Create(Parent, Floor);
-			Material->SetVectorParameterValue(TEXT("Color"), FLinearColor(0.16f, 0.16f, 0.18f));
-			Mesh->SetMaterial(0, Material);
-		}
+		const Fc::WallDef& Wall = Arena.Walls[W];
+		const FVector A = AFighterActor::ToWorld(Wall.Ax, Wall.Ay, 0);
+		const FVector B = AFighterActor::ToWorld(Wall.Bx, Wall.By, 0);
+		const FVector Dir = B - A;
+		const FVector Outward(Dir.Y, -Dir.X, 0.f); // арена слева от A->B, значит наружу — вправо
+		const FVector Center = (A + B) * 0.5f + Outward.GetSafeNormal() * 10.f + FVector(0, 0, 15.f);
+		SpawnBlock(Cube, Center, Dir.Rotation(), FVector(Dir.Size() / 100.f + 0.2f, 0.2f, 0.3f), FLinearColor(0.45f, 0.2f, 0.12f));
 	}
 
 	// свет: солнце + небо, без запекания
@@ -210,13 +258,15 @@ void AFightGameMode::SetupPlayers()
 	if (!Controllers[1]) UE_LOG(LogFight, Warning, TEXT("Второй локальный игрок не создан — игрок 2 будет манекеном"));
 }
 
-void AFightGameMode::ResetMatch()
+void AFightGameMode::ResetMatch(bool bAtWall)
 {
-	Fc::InitMatch(State);
-	KoFrames = 0;
+	// Тренировка: без таймера, раунды бесконечные. Бой: 60 секунд, до 2 побед (раздел 5 ТЗ).
+	Fc::InitMatch(State, Fc::kStartDistance, bVersus ? kRoundSeconds : 0, bVersus ? kRoundsToWin : 0, bAtWall ? kWallResetOffsetMm : 0);
+	MatchOverFrames = 0;
 	SeenEvents = 0;
 	LastUse[0] = FLastUse();
 	LastUse[1] = FLastUse();
+	if (TapeMode == ETape::Playing) { TapeCursor = 0; TapeGap = 0; }
 }
 
 // ---------------------------------------------------------------------------- кадр
@@ -258,16 +308,49 @@ void AFightGameMode::HandleTrainingKeys()
 {
 	const AFightPlayerController* PC0 = Controllers[0];
 	const AFightPlayerController* PC1 = Controllers[1];
+	auto Key = [PC0](const FKey& K) { return PC0 && PC0->WasInputKeyJustPressed(K); };
+	auto Pad = [PC0, PC1](const FKey& K) { return (PC0 && PC0->WasInputKeyJustPressed(K)) || (PC1 && PC1->WasInputKeyJustPressed(K)); };
 
-	const bool bToggleBoxes = PC0 && PC0->WasInputKeyJustPressed(EKeys::One);
-	const bool bReset = (PC0 && (PC0->WasInputKeyJustPressed(EKeys::Two) || PC0->WasInputKeyJustPressed(EKeys::Gamepad_Special_Right)))
-		|| (PC1 && PC1->WasInputKeyJustPressed(EKeys::Gamepad_Special_Right));
-	const bool bDummy = (PC0 && (PC0->WasInputKeyJustPressed(EKeys::Three) || PC0->WasInputKeyJustPressed(EKeys::Gamepad_Special_Left)))
-		|| (PC1 && PC1->WasInputKeyJustPressed(EKeys::Gamepad_Special_Left));
+	if (Key(EKeys::One)) bShowHitboxes = !bShowHitboxes;
+	if (Key(EKeys::Two) || Pad(EKeys::Gamepad_Special_Right)) ResetMatch(false);
+	if (Key(EKeys::Three) || Pad(EKeys::Gamepad_Special_Left)) DummyMode = (DummyMode + 1) % 3;
 
-	if (bToggleBoxes) bShowHitboxes = !bShowHitboxes;
-	if (bDummy) DummyMode = (DummyMode + 1) % 3;
-	if (bReset) ResetMatch();
+	// запись и повтор действий манекена
+	if (Key(EKeys::Four) && TapeMode == ETape::Idle) TapeSlot = (TapeSlot + 1) % kNumSlots;
+	if (Key(EKeys::Five))
+	{
+		if (TapeMode == ETape::Recording) TapeMode = ETape::Idle;
+		else
+		{
+			TapeMode = ETape::Recording;
+			Tapes[TapeSlot].Reset();
+		}
+	}
+	if (Key(EKeys::Six))
+	{
+		if (TapeMode == ETape::Playing) TapeMode = ETape::Idle;
+		else if (TapeMode == ETape::Idle && Tapes[TapeSlot].Num() > 0)
+		{
+			TapeMode = ETape::Playing;
+			TapeCursor = 0;
+			TapeGap = 0;
+		}
+	}
+
+	if (Key(EKeys::Seven)) DummyBreakMode = (DummyBreakMode + 1) % 4;
+	if (Key(EKeys::Eight)) ResetMatch(true);
+	if (Key(EKeys::Nine))
+	{
+		bVersus = !bVersus;
+		ResetMatch(false);
+	}
+	if (Key(EKeys::Zero) && Roster.Fighters.Num() > 1)
+	{
+		// перебор пар: игрок 2 меняется каждый раз, игрок 1 — когда игрок 2 прошёл круг
+		FighterChoice[1] = (FighterChoice[1] + 1) % Roster.Fighters.Num();
+		if (FighterChoice[1] == 0) FighterChoice[0] = (FighterChoice[0] + 1) % Roster.Fighters.Num();
+		ResetMatch(false);
+	}
 }
 
 void AFightGameMode::StepSimulation()
@@ -282,40 +365,80 @@ void AFightGameMode::StepSimulation()
 		In1 = DemoInput(1);
 	}
 
-	// манекен: игрок 2 справа, его «назад» — вправо по экрану
+	// --- манекен (игрок 2 справа: его «назад» — вправо по экрану) ---
 	State.F[1].NoGuard = (DummyMode == 1 || bDemo) ? 1 : 0;
-	if (DummyMode == 1) In1 = 0;
-	if (DummyMode == 2) In1 = Fc::In_Down | Fc::In_Right;
+	if (TapeMode == ETape::Recording)
+	{
+		// Во время записи игрок 1 управляет манекеном со своего устройства, сам стоит.
+		In1 = In0;
+		In0 = 0;
+		Tapes[TapeSlot].Add((uint16)In1);
+		if (Tapes[TapeSlot].Num() >= kMaxTapeFrames) TapeMode = ETape::Idle;
+	}
+	else if (TapeMode == ETape::Playing)
+	{
+		// Повтор по кругу с короткой паузой — чтобы отрабатывать наказание раз за разом.
+		const TArray<uint16>& Tape = Tapes[TapeSlot];
+		if (TapeGap > 0) { --TapeGap; In1 = 0; }
+		else
+		{
+			In1 = Tape[TapeCursor];
+			if (++TapeCursor >= Tape.Num()) { TapeCursor = 0; TapeGap = kTapeGapFrames; }
+		}
+	}
+	else if (!bDemo)
+	{
+		if (DummyMode == 1) In1 = 0;
+		if (DummyMode == 2) In1 = Fc::In_Down | Fc::In_Right;
+	}
 
-	Fc::Step(State, Moves.Set, In0, In1);
+	// настройка вырыва: манекен жмёт кнопку на 5-м кадре захвата
+	if (DummyBreakMode != 0 && State.F[1].State == Fc::St_Thrown && State.F[1].StateFrame == 4)
+	{
+		In1 |= (DummyBreakMode == 1) ? (uint32)Fc::In_1 : (DummyBreakMode == 2 ? (uint32)Fc::In_2 : (uint32)(Fc::In_1 | Fc::In_2));
+	}
+
+	Fc::Step(State, MakeData(), In0, In1);
 	ObserveFrameData();
 
-	if (CounterFlashFrames > 0) --CounterFlashFrames;
+	if (FlashFrames > 0) --FlashFrames;
 	if (SparkFrames > 0) --SparkFrames;
 
-	if (State.RoundOver && ++KoFrames >= kKoResetFrames) ResetMatch();
+	// итог матча повисел — начинаем новый
+	if (State.Phase == Fc::Ph_MatchOver && ++MatchOverFrames >= kMatchOverFrames) ResetMatch(false);
 }
 
 void AFightGameMode::ObserveFrameData()
 {
+	if (State.EventCount < SeenEvents) SeenEvents = 0; // состояние пересоздано
 	if (State.EventCount != SeenEvents)
 	{
 		SeenEvents = State.EventCount;
-		const int32 A = State.EventAttacker;
-		FLastUse& Use = LastUse[A];
-		Use.MoveIdx = State.F[A].LastMoveIdx;
-		Use.Result = State.EventResult;
-		Use.HitFrame = State.EventFrame;
-		Use.Damage = State.EventDamage;
-		Use.Startup = State.EventFrame - State.F[A].LastMoveStart + 1;
-		Use.DefenderState = State.F[1 - A].State;
-		Use.bPending = true;
-		Use.bHasAdvantage = false;
-
 		SparkLocation = AFighterActor::ToWorld(State.EventX, State.EventY, State.EventZ);
 		SparkResult = State.EventResult;
 		SparkFrames = 10;
-		if (State.EventResult == Fc::Hr_Counter) CounterFlashFrames = 45;
+
+		if (State.EventResult == Fc::Hr_WallSplat)
+		{
+			FlashText = TEXT("ВМАЗКА!");
+			FlashFrames = 45;
+		}
+		else
+		{
+			const int32 A = State.EventAttacker;
+			FLastUse& Use = LastUse[A];
+			Use.MoveIdx = State.F[A].LastMoveIdx;
+			Use.Result = State.EventResult;
+			Use.HitFrame = State.EventFrame;
+			Use.Damage = State.EventDamage;
+			Use.Startup = State.EventFrame - State.F[A].LastMoveStart + 1;
+			Use.DefenderState = State.F[1 - A].State;
+			Use.bPending = true;
+			Use.bHasAdvantage = false;
+
+			if (State.EventResult == Fc::Hr_Counter) { FlashText = TEXT("КОНТРА!"); FlashFrames = 45; }
+			else if (State.F[1 - A].State == Fc::St_Spin) { FlashText = TEXT("ПОДКРУТ!"); FlashFrames = 45; }
+		}
 	}
 
 	for (int32 A = 0; A < 2; ++A)
@@ -348,17 +471,25 @@ void AFightGameMode::DrawDebug()
 {
 	const UWorld* World = GetWorld();
 
-	// граница арены
-	DrawDebugCircle(World, FVector(0, 0, 1), Fc::kArenaRadius * 0.1f, 96, FColor(90, 90, 90), false, -1.f, 0, 3.f, FVector(1, 0, 0), FVector(0, 1, 0), false);
+	// стены арены из схемы симуляции: линия на высоте бортика и на высоте головы
+	for (int32 W = 0; W < Arena.NumWalls; ++W)
+	{
+		const Fc::WallDef& Wall = Arena.Walls[W];
+		for (int32 Z : { 300, 2000 })
+		{
+			DrawDebugLine(World, AFighterActor::ToWorld(Wall.Ax, Wall.Ay, Z), AFighterActor::ToWorld(Wall.Bx, Wall.By, Z), FColor(200, 110, 60), false, -1.f, 0, 3.f);
+		}
+	}
 
 	for (int32 I = 0; I < 2; ++I)
 	{
 		const Fc::Fighter& F = State.F[I];
+		const Fc::MoveSet& Moves = Lib(I).Set;
 		const FColor LimbColor = (I == 0) ? FColor(80, 150, 255) : FColor(255, 90, 70);
 
-		if (F.State == Fc::St_Attack && F.MoveIdx >= 0)
+		if (F.State == Fc::St_Attack && F.MoveIdx >= 0 && F.MoveIdx < Moves.Num)
 		{
-			const Fc::MoveDef& M = Moves.Set.Moves[F.MoveIdx];
+			const Fc::MoveDef& M = Moves.Moves[F.MoveIdx];
 			const int32 LastActive = M.Startup + M.Active - 1;
 			for (int32 H = 0; H < M.NumHitboxes; ++H)
 			{
@@ -386,14 +517,16 @@ void AFightGameMode::DrawDebug()
 
 		if (bShowHitboxes)
 		{
-			// хёртбокс: зелёный; жёлтый — пока боец в ударе (контрхит); серый — неуязвим
+			// хёртбокс: зелёный; жёлтый — пока боец в ударе (контрхит); серый — неуязвим;
+			// голубой — лежит (достаётся только частью приёмов)
 			FColor HurtColor = FColor::Green;
 			if (F.State == Fc::St_Attack) HurtColor = FColor::Yellow;
-			if (F.State == Fc::St_Down || F.State == Fc::St_KO || F.State == Fc::St_Thrown || F.State == Fc::St_ThrowHold) HurtColor = FColor(120, 120, 120);
+			if (F.State == Fc::St_Down) HurtColor = FColor(80, 200, 255);
+			if (F.State == Fc::St_KO || F.State == Fc::St_Thrown || F.State == Fc::St_ThrowHold || F.State == Fc::St_GetUp || F.State == Fc::St_Roll) HurtColor = FColor(120, 120, 120);
 			DrawCapsule(World, Fc::GetHurtbox(F), HurtColor, 1.f);
 
 			// push-box
-			if (F.State != Fc::St_Air && F.State != Fc::St_Down && F.State != Fc::St_KO)
+			if (F.State != Fc::St_Air && F.State != Fc::St_Down && F.State != Fc::St_KO && F.State != Fc::St_Roll)
 			{
 				DrawDebugCircle(World, AFighterActor::ToWorld(F.X, F.Y, 20), Fc::kPushRadius * 0.1f, 32, FColor(0, 200, 255), false, -1.f, 0, 1.f, FVector(1, 0, 0), FVector(0, 1, 0), false);
 			}
@@ -408,17 +541,18 @@ void AFightGameMode::DrawDebug()
 	}
 }
 
-// ---------------------------------------------------------------------------- текст тренировки
+// ---------------------------------------------------------------------------- текст на экране
 
 FString AFightGameMode::DescribePlayer(int32 Player) const
 {
 	const Fc::Fighter& F = State.F[Player];
 	const Fc::Fighter& Other = State.F[1 - Player];
+	const FFightMoveLibrary& Moves = Lib(Player);
 	FString Out;
 
-	Out += FString::Printf(TEXT("ИГРОК %d — Саня      Здоровье: %d / %d\n"), Player + 1, F.Health, Fc::kMaxHealth);
+	Out += FString::Printf(TEXT("ИГРОК %d — %s      Здоровье: %d / %d      Побед: %d\n"), Player + 1, *Moves.FighterName, F.Health, Fc::kMaxHealth, State.Wins[Player]);
 	Out += FString::Printf(TEXT("Состояние: %s"), StateName(F.State));
-	if (F.State == Fc::St_Attack && F.MoveIdx >= 0)
+	if (F.State == Fc::St_Attack && F.MoveIdx >= 0 && F.MoveIdx < Moves.Set.Num)
 	{
 		const Fc::MoveDef& M = Moves.Set.Moves[F.MoveIdx];
 		const TCHAR* Phase = (F.MoveFrame < M.Startup) ? TEXT("стартап") : (F.MoveFrame <= M.Startup + M.Active - 1 ? TEXT("АКТИВНЫЙ") : TEXT("восстановление"));
@@ -427,6 +561,10 @@ FString AFightGameMode::DescribePlayer(int32 Player) const
 	else if (F.Stun > 0)
 	{
 		Out += FString::Printf(TEXT("   осталось кадров: %d"), F.Stun);
+	}
+	else if (F.State == Fc::St_Thrown)
+	{
+		Out += FString::Printf(TEXT("   окно вырыва: %d / %d"), F.StateFrame, Fc::kThrowBreakWindow);
 	}
 	Out += TEXT("\n");
 
@@ -453,7 +591,9 @@ FString AFightGameMode::DescribePlayer(int32 Player) const
 			{
 				Fact += FString::Printf(TEXT(", стартап %d, урон %d"), Use.Startup, Use.Damage);
 				if (Use.DefenderState == Fc::St_Air) Fact += TEXT(", подброс");
-				else if (Use.DefenderState == Fc::St_Down || Use.DefenderState == Fc::St_KO) Fact += TEXT(", нокдаун");
+				else if (Use.DefenderState == Fc::St_Spin) Fact += TEXT(", Подкрут");
+				else if (Use.DefenderState == Fc::St_Down || Use.DefenderState == Fc::St_KO) Fact += TEXT(", нокдаун / по лежачему");
+				else if (Use.DefenderState == Fc::St_WallSplat) Fact += TEXT(", по прибитому к стене");
 				else if (Use.bHasAdvantage) Fact += FString::Printf(TEXT(", преимущество %+d"), Use.Advantage);
 				else Fact += TEXT(", преимущество …");
 			}
@@ -485,44 +625,84 @@ void AFightGameMode::RefreshHudText()
 	PlayerText[0] = FText::FromString(DescribePlayer(0));
 	PlayerText[1] = FText::FromString(DescribePlayer(1));
 
-	FString Center = FString::Printf(TEXT("ТРЕНИРОВКА\nкадр %d"), State.Frame);
+	FString Center;
+	if (bVersus)
+	{
+		const int32 Seconds = (State.Timer + Fc::kTickRate - 1) / Fc::kTickRate;
+		Center = FString::Printf(TEXT("БОЙ — раунд %d\n%d\nсчёт %d : %d (до %d побед)"), State.Round, Seconds, State.Wins[0], State.Wins[1], kRoundsToWin);
+	}
+	else
+	{
+		Center = FString::Printf(TEXT("ТРЕНИРОВКА\nкадр %d"), State.Frame);
+	}
 	if (State.Hitstop > 0) Center += FString::Printf(TEXT("\nхитстоп %d"), State.Hitstop);
-	if (CounterFlashFrames > 0) Center += TEXT("\nКОНТРА!");
-	if (State.RoundOver) Center += TEXT("\nНОКАУТ!");
+	if (FlashFrames > 0) Center += TEXT("\n") + FlashText;
+
+	if (State.Phase == Fc::Ph_RoundEnd)
+	{
+		const bool bTimeUp = State.RoundFrames > 0 && State.Timer <= 0 && State.F[0].Health > 0 && State.F[1].Health > 0;
+		Center += bTimeUp ? TEXT("\nВРЕМЯ ВЫШЛО!") : TEXT("\nНОКАУТ!");
+		Center += (State.RoundWinner < 0) ? FString(TEXT("\nничья — очко обоим")) : FString::Printf(TEXT("\nраунд за игроком %d"), State.RoundWinner + 1);
+	}
+	else if (State.Phase == Fc::Ph_MatchOver)
+	{
+		Center += (State.MatchWinner < 0) ? FString(TEXT("\nМАТЧ: НИЧЬЯ")) : FString::Printf(TEXT("\nМАТЧ ЗА ИГРОКОМ %d — %s"), State.MatchWinner + 1, *Lib(State.MatchWinner).FighterName);
+	}
+
+	if (TapeMode == ETape::Recording) Center += FString::Printf(TEXT("\n● ЗАПИСЬ, слот %d: %d / %d кадров"), TapeSlot + 1, Tapes[TapeSlot].Num(), kMaxTapeFrames);
+	if (TapeMode == ETape::Playing) Center += FString::Printf(TEXT("\n▶ ПОВТОР, слот %d: %d / %d"), TapeSlot + 1, TapeCursor, Tapes[TapeSlot].Num());
+
 	for (const FString& Error : LoadErrors) Center += TEXT("\nОШИБКА ДАННЫХ: ") + Error;
 	CenterText = FText::FromString(Center);
 
-	static const TCHAR* DummyNames[3] = { TEXT("игрок 2 (геймпад); без ввода стоит и блокирует"), TEXT("стоит и не блокирует"), TEXT("сидит и блокирует низ") };
+	static const TCHAR* DummyNames[3] = { TEXT("игрок 2"), TEXT("стоит без блока"), TEXT("сидит, блок низа") };
+	static const TCHAR* BreakNames[4] = { TEXT("нет"), TEXT("кнопкой 1"), TEXT("кнопкой 2"), TEXT("1+2") };
 	HelpText = FText::FromString(FString::Printf(
 		TEXT("Игрок 1: WASD — движение, U I J K — 1 2 3 4, Y — 1+2, H — 3+4      Игрок 2: геймпад (X Y A B — 1 2 3 4)\n")
-		TEXT("[1] хитбоксы: %s      [2] / Start — сброс      [3] / Back — манекен: %s"),
-		bShowHitboxes ? TEXT("вкл") : TEXT("выкл"), DummyNames[DummyMode]));
+		TEXT("[1] хитбоксы: %s   [2] сброс   [8] сброс к стене   [3] манекен: %s   [7] вырыв манекена: %s\n")
+		TEXT("[4] слот записи: %d (%d кадров)   [5] запись   [6] повтор   [9] режим: %s   [0] бойцы: %s — %s"),
+		bShowHitboxes ? TEXT("вкл") : TEXT("выкл"), DummyNames[DummyMode], BreakNames[DummyBreakMode],
+		TapeSlot + 1, Tapes[TapeSlot].Num(), bVersus ? TEXT("бой") : TEXT("тренировка"),
+		*Lib(0).FighterName, *Lib(1).FighterName));
 }
 
 // ---------------------------------------------------------------------------- демо (-FightDemo)
 
-// Записанный ввод для проверки сборки без человека: подойти, джеб, двойка, лаунчер и джаггл, бросок.
+// Записанный ввод для проверки сборки без человека. Числа кадров — номера кадров демо.
+// Часть 1 (центр арены): джеб, двойка, лаунчер и Подкрут, бросок, подсечка и добивание лежачего.
+// Часть 2 (у стены): кросс с Вмазкой и джебы по прибитому.
 uint32 AFightGameMode::DemoInput(int32 Player) const
 {
 	if (Player == 1) return 0;
 	const int32 F = DemoFrame;
-	if (F >= 10 && F < 46) return Fc::In_Right;                            // подойти
-	if (F >= 60 && F < 62) return Fc::In_1;                                // джеб
-	if (F >= 110 && F < 112) return Fc::In_1;                              // двойка: 1 ...
-	if (F >= 115 && F < 117) return Fc::In_2;                              // ... 2
-	if (F >= 170 && F < 172) return Fc::In_Down | Fc::In_Right | Fc::In_2; // лаунчер d/f+2
-	if (F >= 200 && F < 260 && (F % 6) < 2) return Fc::In_1;               // джаггл джебами
-	if (F >= 330 && F < 350) return Fc::In_Right;
-	if (F >= 360 && F < 362) return Fc::In_1 | Fc::In_3;                   // бросок 1+3
-	if (F >= 430 && F < 432) return Fc::In_Up;                             // сайдстеп
+	const uint32 Fwd = Fc::In_Right, DownFwd = Fc::In_Down | Fc::In_Right, DownBack = Fc::In_Down | Fc::In_Left;
+
+	if (F >= 10 && F < 46) return Fwd;                                    // подойти
+	if (F >= 60 && F < 62) return Fc::In_1;                               // джеб
+	if (F >= 110 && F < 112) return Fc::In_1;                             // двойка: 1 ...
+	if (F >= 115 && F < 117) return Fc::In_2;                             // ... 2
+	if (F >= 160 && F < 175) return Fwd;
+	if (F >= 180 && F < 182) return DownFwd | Fc::In_2;                   // лаунчер d/f+2
+	if (F >= 200 && F < 245 && (F % 6) < 2) return Fc::In_4;              // хай-кик по летящему: Подкрут
+	if (F >= 245 && F < 300 && (F % 6) < 2) return Fc::In_1;              // джебы после Подкрута
+	if (F >= 420 && F < 450) return Fwd;
+	if (F >= 460 && F < 462) return Fc::In_1 | Fc::In_3;                  // бросок 1+3
+	if (F >= 620 && F < 650) return Fwd;
+	if (F >= 660 && F < 662) return DownBack | Fc::In_4;                  // подсечка d/b+4
+	if (F >= 690 && F < 740) return ((F % 6) < 2) ? (Fc::In_Down | Fc::In_3) : (uint32)Fc::In_Down; // лоу-кик по лежачему
+	// часть 2: у стены (сброс к стене делает TickDemo на кадре 900)
+	if (F >= 910 && F < 940) return Fwd;
+	if (F >= 950 && F < 952) return Fc::In_2;                             // кросс: Вмазка
+	if (F >= 960 && F < 1010 && (F % 6) < 2) return Fc::In_1;             // джебы по прибитому
 	return 0;
 }
 
 void AFightGameMode::TickDemo()
 {
 	// Первые секунды движок компилирует шейдеры — снимки делаем по кадрам демо, а само демо стартует с задержкой.
-	static const int32 ShotFrames[] = { 5, 61, 69, 185, 225, 375, 445 };
+	static const int32 ShotFrames[] = { 69, 215, 254, 475, 715, 968, 990 };
 	static int32 NextShot = 0;
+	static bool bWallReset = false;
 
 	const double Elapsed = FPlatformTime::Seconds() - DemoStartTime;
 	float Delay = 20.f;
@@ -534,14 +714,20 @@ void AFightGameMode::TickDemo()
 		return;
 	}
 
+	if (DemoFrame >= 900 && !bWallReset)
+	{
+		bWallReset = true;
+		ResetMatch(true);
+	}
+
 	if (NextShot < (int32)UE_ARRAY_COUNT(ShotFrames) && DemoFrame >= ShotFrames[NextShot])
 	{
-		const FString File = FPaths::ProjectSavedDir() / TEXT("Demo") / FString::Printf(TEXT("demo_%03d.png"), ShotFrames[NextShot]);
+		const FString File = FPaths::ProjectSavedDir() / TEXT("Demo") / FString::Printf(TEXT("demo_%04d.png"), ShotFrames[NextShot]);
 		FScreenshotRequest::RequestScreenshot(File, true, false);
-		UE_LOG(LogFight, Display, TEXT("Демо: снимок %s (кадр симуляции %d)"), *File, State.Frame);
+		UE_LOG(LogFight, Display, TEXT("Демо: снимок %s (кадр симуляции %d, игрок 2: %s, здоровье %d)"), *File, State.Frame, StateName(State.F[1].State), State.F[1].Health);
 		++NextShot;
 	}
-	if (DemoFrame > 500)
+	if (DemoFrame > 1060)
 	{
 		FPlatformMisc::RequestExit(false);
 	}

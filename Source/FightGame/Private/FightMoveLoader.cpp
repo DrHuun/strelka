@@ -41,10 +41,11 @@ namespace
 	}
 
 	// "d/f+2" -> направление d/f, кнопка 2. "1,2" -> последний шаг связки: кнопка 2.
-	bool ParseInput(const FString& Input, int32& OutButtons, int32& OutDir)
+	bool ParseInput(const FString& Input, int32& OutButtons, int32& OutDir, int32& OutStance)
 	{
 		OutButtons = 0;
 		OutDir = Fc::Dir_N;
+		OutStance = Fc::Sn_Stand;
 
 		FString Step = Input;
 		int32 Comma;
@@ -68,6 +69,9 @@ namespace
 			else if (Token == TEXT("d/b")) OutDir = Fc::Dir_DB;
 			else if (Token == TEXT("u/f")) OutDir = Fc::Dir_UF;
 			else if (Token == TEXT("u/b")) OutDir = Fc::Dir_UB;
+			else if (Token == TEXT("ws")) OutStance = Fc::Sn_WhileStanding;
+			else if (Token == TEXT("fc")) OutStance = Fc::Sn_FullCrouch;
+			else if (Token == TEXT("gnd")) OutStance = Fc::Sn_Grounded;
 			else return false;
 		}
 		return OutButtons != 0;
@@ -85,7 +89,11 @@ bool FFightMoveLibrary::LoadFighter(const FString& FighterFileName, TArray<FStri
 
 bool FFightMoveLibrary::LoadFromCsvFiles(const FString& MovesCsvPath, const FString& HitboxesCsvPath, TArray<FString>& OutErrors)
 {
+	const int32 KeepDamage = Set.DamageTakenPct, KeepFwd = Set.WalkFwd, KeepBack = Set.WalkBack;
 	FMemory::Memzero(Set);
+	Set.DamageTakenPct = KeepDamage;
+	Set.WalkFwd = KeepFwd;
+	Set.WalkBack = KeepBack;
 	Rows.Reset();
 	Ids.Reset();
 
@@ -113,7 +121,7 @@ bool FFightMoveLibrary::LoadFromCsvFiles(const FString& MovesCsvPath, const FStr
 
 		FCStringAnsi::Strncpy(M.Id, TCHAR_TO_ANSI(*Id), UE_ARRAY_COUNT(M.Id));
 
-		if (!ParseInput(Row.Input, M.Buttons, M.Dir)) OutErrors.Add(FString::Printf(TEXT("%s: непонятный ввод '%s'"), *Id, *Row.Input));
+		if (!ParseInput(Row.Input, M.Buttons, M.Dir, M.Stance)) OutErrors.Add(FString::Printf(TEXT("%s: непонятный ввод '%s'"), *Id, *Row.Input));
 		if (!ParseLevel(Row.Level, M.Level)) OutErrors.Add(FString::Printf(TEXT("%s: непонятный уровень '%s'"), *Id, *Row.Level));
 		if (!ParseEffect(Row.HitEffect, M.HitEffect)) OutErrors.Add(FString::Printf(TEXT("%s: непонятный эффект '%s'"), *Id, *Row.HitEffect));
 		if (!ParseEffect(Row.CHEffect, M.CHEffect)) OutErrors.Add(FString::Printf(TEXT("%s: непонятный эффект '%s'"), *Id, *Row.CHEffect));
@@ -147,7 +155,10 @@ bool FFightMoveLibrary::LoadFromCsvFiles(const FString& MovesCsvPath, const FStr
 		M.LaunchVel = Row.LaunchVel;
 		M.Homing = Row.Homing;
 		M.LowStance = Row.LowStance;
-		M.BreakButton = (Row.BreakButton == 1) ? Fc::In_1 : (Row.BreakButton == 2 ? Fc::In_2 : 0);
+		M.BreakButton = (Row.BreakButton == 1) ? Fc::In_1 : (Row.BreakButton == 2 ? Fc::In_2 : (Row.BreakButton == 12 ? (Fc::In_1 | Fc::In_2) : 0));
+		M.WallSplat = Row.WallSplat;
+		M.Spin = Row.Spin;
+		M.HitsGround = Row.HitsGround;
 		M.CancelFrom = Row.CancelFrom;
 		M.CancelTo = Row.CancelTo;
 		if (M.Level == Fc::Lv_Throw && M.BreakButton == 0) OutErrors.Add(FString::Printf(TEXT("%s: у броска нет кнопки вырыва"), *Id));
@@ -184,4 +195,29 @@ bool FFightMoveLibrary::LoadFromCsvFiles(const FString& MovesCsvPath, const FStr
 	}
 
 	return Set.Num > 0;
+}
+
+bool FFightRoster::Load(TArray<FString>& OutErrors)
+{
+	Fighters.Reset();
+	const FString Path = FPaths::ProjectContentDir() / TEXT("Data") / TEXT("Fighters.csv");
+	UDataTable* Table = MakeTableFromCsv(Path, FFightFighterRow::StaticStruct(), OutErrors);
+	if (!Table) return false;
+
+	for (const TPair<FName, uint8*>& Pair : Table->GetRowMap())
+	{
+		const FFightFighterRow& Row = *reinterpret_cast<const FFightFighterRow*>(Pair.Value);
+		FFightMoveLibrary& Lib = Fighters.AddDefaulted_GetRef();
+		Lib.FighterId = Pair.Key.ToString();
+		Lib.FighterName = Row.Name;
+		Lib.Set.DamageTakenPct = Row.DamageTakenPct;
+		Lib.Set.WalkFwd = Row.WalkFwd;
+		Lib.Set.WalkBack = Row.WalkBack;
+		if (!Lib.LoadFighter(Row.File, OutErrors))
+		{
+			OutErrors.Add(FString::Printf(TEXT("Боец %s: приёмы не загрузились"), *Lib.FighterId));
+			Fighters.Pop();
+		}
+	}
+	return Fighters.Num() > 0;
 }

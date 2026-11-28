@@ -1,8 +1,8 @@
 {
 	"FileVersion": 3,
-	"EngineAssociation": "5.8",
+	"EngineAssociation": "{758E75A1-48D0-A408-DD9E-5DAD666340D4}",
 	"Category": "",
-	"Description": "СТРЕЛКА — препродакшн: прототип боя на заглушках",
+	"Description": "STRELKA - preproduction combat prototype",
 	"Modules": [
 		{
 			"Name": "FightCore",

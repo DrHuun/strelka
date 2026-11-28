@@ -36,6 +36,9 @@ namespace Fc
 	// чтобы предввод «за 6–8 кадров до конца хитстопа» не сгорал.
 	void UpdateInputBuffer(Fighter& F, uint32_t Rel, bool bFrozen);
 
+	// Корневой приём под кнопки, направление и положение бойца; -1, если такого нет.
+	int32_t FindMoveForInput(const MoveSet& Moves, int32_t Buttons, int32_t Dir, int32_t Stance);
+
 	// Какой корневой приём просит буфер; -1, если никакой. Найденные нажатия расходуются.
-	int32_t SelectBufferedMove(Fighter& F, const MoveSet& Moves);
+	int32_t SelectBufferedMove(Fighter& F, const MoveSet& Moves, int32_t Stance);
 }

@@ -1,5 +1,5 @@
 // FightCore — публичный интерфейс симуляции.
-// Step получает по одному кадру ввода на игрока и данные приёмов; меняет только MatchState.
+// Step получает по одному кадру ввода на игрока и неизменяемые данные матча; меняет только MatchState.
 // Никакого DeltaTime, случайности и глобальных переменных.
 #pragma once
 
@@ -9,10 +9,13 @@
 
 namespace Fc
 {
-	FIGHTCORE_API void InitMatch(MatchState& S, int32_t DistanceMm = kStartDistance);
+	// RoundSeconds = 0 — без таймера; RoundsToWin = 0 — раунды идут бесконечно (тренировка).
+	// По ТЗ бой: 60 секунд, до 2 побед. OffsetX сдвигает стартовые позиции вдоль оси X.
+	FIGHTCORE_API void InitMatch(MatchState& S, int32_t DistanceMm = kStartDistance, int32_t RoundSeconds = 0,
+		int32_t RoundsToWin = 0, int32_t OffsetX = 0);
 
 	// Один кадр симуляции (1/60 с). Raw0 / Raw1 — сырые маски EInput с экранными направлениями.
-	FIGHTCORE_API void Step(MatchState& S, const MoveSet& Moves, uint32_t Raw0, uint32_t Raw1);
+	FIGHTCORE_API void Step(MatchState& S, const MatchData& Data, uint32_t Raw0, uint32_t Raw1);
 
 	FIGHTCORE_API uint64_t HashState(const MatchState& S);
 

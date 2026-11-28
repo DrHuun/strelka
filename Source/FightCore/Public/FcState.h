@@ -20,7 +20,7 @@ namespace Fc
 		int32_t StateFrame;
 		int32_t Stun;
 		int32_t Crouching;             // хёртбокс низкий, верхние удары проходят над бойцом
-		int32_t SideSign;              // направление сайдстепа: +1 к камере, -1 от камеры
+		int32_t SideSign;              // направление сайдстепа / переката: +1 к камере, -1 от камеры
 
 		// --- текущий приём ---
 		int32_t MoveIdx;
@@ -28,12 +28,15 @@ namespace Fc
 		int32_t MoveHasHit;
 
 		// --- бросок ---
-		int32_t ThrowMoveIdx;          // приём, которым бойца схватили
+		int32_t ThrowMoveIdx;          // приём, которым бойца схватили (индекс в наборе соперника)
 		int32_t ThrowFailed;           // нажата неверная кнопка вырыва
 
-		// --- комбо (считается на том, кого бьют) ---
+		// --- комбо (считается на том, кого бьют; сбрасывается, когда он снова может действовать) ---
 		int32_t ComboHits;
 		int32_t ComboDamage;
+		int32_t SplatArmed;            // последний удар был с «Вмазкой»: коснётся стены — прилипнет
+		int32_t WallUsed;              // вмазка в этом комбо уже была
+		int32_t SpinUsed;              // «Подкрут» в этом комбо уже был
 
 		// --- буфер ввода ---
 		int32_t PrevIn;                // ввод прошлого кадра в системе бойца
@@ -43,6 +46,7 @@ namespace Fc
 		int32_t DashBuf, DashBufAge;   // 1 = рывок, 2 = бэкдэш
 		int32_t StepBuf, StepBufAge;   // +1 / -1
 		int32_t DownHeld;              // сколько кадров держится чистое d
+		int32_t RiseAge;               // кадров с момента вставания из приседа (для WS)
 
 		// --- для тренировки и тестов (в логике боя не участвует) ---
 		int32_t NoGuard;               // манекен не блокирует
@@ -57,7 +61,21 @@ namespace Fc
 	{
 		int32_t Frame;
 		int32_t Hitstop;
-		int32_t RoundOver;
+
+		// --- матч и раунды ---
+		int32_t Phase;                 // EPhase
+		int32_t PhaseFrames;
+		int32_t Timer;                 // кадров до конца раунда
+		int32_t Round;                 // номер раунда с 1
+		int32_t Wins[2];
+		int32_t RoundWinner;           // 0 / 1, -1 — ничья (очко обоим)
+		int32_t MatchWinner;
+
+		// --- правила матча (задаются в InitMatch, дальше не меняются) ---
+		int32_t RoundFrames;           // 0 — без таймера
+		int32_t RoundsToWin;           // 0 — бесконечные раунды (тренировка)
+		int32_t StartDistance;
+		int32_t StartOffsetX;          // сдвиг стартовых позиций («сброс к стене»)
 
 		// Счётчик событий попадания — отображение по нему запускает искры/звук и не дублирует их.
 		int32_t EventCount;

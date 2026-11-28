@@ -98,14 +98,14 @@ namespace Fc
 	Capsule GetHurtbox(const Fighter& F)
 	{
 		Capsule C;
-		if (F.State == St_Air || F.State == St_Down || F.State == St_KO)
+		if (F.State == St_Air || F.State == St_Down || F.State == St_KO || F.State == St_Roll)
 		{
 			// лежит / летит горизонтально вдоль своего «вперёд»
 			C.A = LocalToWorld(F, Vec3{ -600, 0, 250 });
 			C.B = LocalToWorld(F, Vec3{ 600, 0, 250 });
 			C.R = 250;
 		}
-		else if (F.Crouching)
+		else if (F.Crouching || F.State == St_GetUp)
 		{
 			C.A = LocalToWorld(F, Vec3{ 0, 0, 300 });
 			C.B = LocalToWorld(F, Vec3{ 0, 0, 850 });

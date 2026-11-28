@@ -1,4 +1,5 @@
-// Режим тренировки: владеет симуляцией, шагает её строго по кадрам и раздаёт состояние отображению.
+// Режим игры: владеет симуляцией, шагает её строго по кадрам и раздаёт состояние отображению.
+// Два режима: тренировка (без таймера, бесконечные раунды) и бой (3 раунда по 60 с, до 2 побед).
 // Арена, свет, бойцы и камера создаются из C++ — карту в редакторе делать не нужно.
 #pragma once
 
@@ -26,9 +27,8 @@ public:
 	virtual void Tick(float DeltaSeconds) override;
 
 	const Fc::MatchState& GetMatchState() const { return State; }
-	const FFightMoveLibrary& GetMoves() const { return Moves; }
 
-	// --- то, что читает экран тренировки ---
+	// --- то, что читает экран ---
 	float GetHealthPercent(int32 Player) const { return (float)State.F[Player].Health / (float)Fc::kMaxHealth; }
 	FText GetPlayerText(int32 Player) const { return PlayerText[Player]; }
 	FText GetCenterText() const { return CenterText; }
@@ -49,9 +49,15 @@ private:
 		int32 Advantage = 0;
 	};
 
+	/** Запись действий манекена (ТЗ, раздел 8: 5 слотов). */
+	enum class ETape { Idle, Recording, Playing };
+	static constexpr int32 kNumSlots = 5;
+	static constexpr int32 kMaxTapeFrames = 600; // 10 секунд
+	static constexpr int32 kTapeGapFrames = 40;  // пауза между повторами
+
 	void SpawnStage();
 	void SetupPlayers();
-	void ResetMatch();
+	void ResetMatch(bool bAtWall = false);
 	void HandleTrainingKeys();
 	void StepSimulation();
 	void ObserveFrameData();
@@ -62,21 +68,36 @@ private:
 	uint32 DemoInput(int32 Player) const;
 	void TickDemo();
 
+	const FFightMoveLibrary& Lib(int32 Player) const { return Roster.Fighters[FighterChoice[Player]]; }
+	Fc::MatchData MakeData() const;
+
 	// --- симуляция ---
 	Fc::MatchState State;
-	FFightMoveLibrary Moves;
+	Fc::ArenaDef Arena;
+	FFightRoster Roster;
+	int32 FighterChoice[2] = { 0, 0 };
 	double Accumulator = 0.0;
-	int32 KoFrames = 0;
+	int32 MatchOverFrames = 0;
+	bool bVersus = false;
 
 	// --- тренировка ---
 	bool bShowHitboxes = true;
-	int32 DummyMode = 0; // 0 — игрок 2, 1 — стоит без блока, 2 — сидит (блок низа)
+	int32 DummyMode = 0;       // 0 — игрок 2, 1 — стоит без блока, 2 — сидит (блок низа)
+	int32 DummyBreakMode = 0;  // 0 — не вырывается, 1 — жмёт 1, 2 — жмёт 2, 3 — жмёт 1+2
 	FLastUse LastUse[2];
 	int32 SeenEvents = 0;
-	int32 CounterFlashFrames = 0;
+	int32 FlashFrames = 0;
+	FString FlashText;
 	FVector SparkLocation = FVector::ZeroVector;
 	int32 SparkResult = Fc::Hr_None;
 	int32 SparkFrames = 0;
+
+	// запись и повтор
+	ETape TapeMode = ETape::Idle;
+	int32 TapeSlot = 0;
+	int32 TapeCursor = 0;
+	int32 TapeGap = 0;
+	TArray<uint16> Tapes[kNumSlots];
 
 	FText PlayerText[2];
 	FText CenterText;

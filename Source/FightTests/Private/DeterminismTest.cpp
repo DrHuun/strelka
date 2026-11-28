@@ -1,10 +1,10 @@
 // Автотест 1: детерминизм.
 // Одна и та же запись ввода прогоняется дважды — хэш состояния сверяется каждые 60 кадров.
 // Третий прогон делает откаты (сохранил -> ушёл вперёд с чужим вводом -> восстановил), как будет делать сеть.
+// Матчи идут по боевым правилам (раунды по 60 с, до 2 побед) в закрытой арене, пары бойцов чередуются.
 #include "Misc/AutomationTest.h"
 #include "HAL/PlatformTime.h"
-#include "FightMoveLoader.h"
-#include "FcSim.h"
+#include "FightTestUtil.h"
 
 namespace
 {
@@ -23,7 +23,7 @@ namespace
 	FInputTape MakeTape(uint32 Seed, int32 NumFrames)
 	{
 		static const uint16 Dirs[] = {
-			0, 0, Fc::In_Right, Fc::In_Right, Fc::In_Left, Fc::In_Left, Fc::In_Down, Fc::In_Up,
+			0, 0, Fc::In_Right, Fc::In_Right, Fc::In_Right, Fc::In_Left, Fc::In_Down, Fc::In_Up,
 			Fc::In_Down | Fc::In_Right, Fc::In_Down | Fc::In_Left, Fc::In_Left | Fc::In_Right /* SOCD */ };
 		static const uint16 Btns[] = {
 			0, 0, 0, Fc::In_1, Fc::In_1, Fc::In_2, Fc::In_3, Fc::In_4,
@@ -49,14 +49,17 @@ namespace
 	{
 		int32 Hits = 0;
 		int32 Rounds = 0;
+		int32 Matches = 0;
+		int32 WallSplats = 0;
+		int32 SpinFrames = 0;
+		int32 GroundFrames = 0; // подъёмы и перекаты
 	};
 
 	// bRollback: каждые 23 кадра сохраняем состояние, считаем 8 кадров с «неверным» вводом и откатываемся.
-	void RunTape(const Fc::MoveSet& Moves, const FInputTape& Tape, bool bRollback, TArray<uint64>& OutHashes, FRunStats& Stats)
+	void RunTape(const Fc::MatchData& Data, const FInputTape& Tape, bool bRollback, TArray<uint64>& OutHashes, FRunStats& Stats)
 	{
 		Fc::MatchState S;
-		Fc::InitMatch(S);
-		int32 KoTimer = 0;
+		Fc::InitMatch(S, Fc::kStartDistance, 60, 2);
 		const int32 Num = Tape.P[0].Num();
 		for (int32 Frame = 0; Frame < Num; ++Frame)
 		{
@@ -64,22 +67,32 @@ namespace
 			{
 				Fc::MatchState Saved;
 				Fc::SaveState(S, Saved);
-				for (int32 K = 0; K < 8; ++K) Fc::Step(S, Moves, (uint32)(~Tape.P[0][Frame]) & 0x1FF, Fc::In_1 | Fc::In_Left);
+				for (int32 K = 0; K < 8; ++K) Fc::Step(S, Data, (uint32)(~Tape.P[0][Frame]) & 0x1FF, Fc::In_1 | Fc::In_Left);
 				Fc::LoadState(S, Saved);
 			}
 
 			const int32 EventsBefore = S.EventCount;
-			Fc::Step(S, Moves, Tape.P[0][Frame], Tape.P[1][Frame]);
-			Stats.Hits += S.EventCount - EventsBefore;
+			const int32 RoundBefore = S.Round;
+			Fc::Step(S, Data, Tape.P[0][Frame], Tape.P[1][Frame]);
+			if (S.EventCount != EventsBefore)
+			{
+				Stats.Hits++;
+				if (S.EventResult == Fc::Hr_WallSplat) Stats.WallSplats++;
+			}
+			if (S.Round != RoundBefore) Stats.Rounds++;
+			for (int32 I = 0; I < 2; ++I)
+			{
+				if (S.F[I].State == Fc::St_Spin) Stats.SpinFrames++;
+				if (S.F[I].State == Fc::St_GetUp || S.F[I].State == Fc::St_Roll) Stats.GroundFrames++;
+			}
 
 			if ((Frame + 1) % 60 == 0) OutHashes.Add(Fc::HashState(S));
 
-			// нокаут -> через полторы секунды новый раунд (это тоже часть записи: зависит только от кадров)
-			if (S.RoundOver && ++KoTimer >= 90)
+			// матч закончился — начинаем следующий (зависит только от состояния, значит, тоже часть записи)
+			if (S.Phase == Fc::Ph_MatchOver)
 			{
-				Fc::InitMatch(S);
-				KoTimer = 0;
-				Stats.Rounds++;
+				Fc::InitMatch(S, Fc::kStartDistance, 60, 2);
+				Stats.Matches++;
 			}
 		}
 	}
@@ -90,48 +103,57 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FStrelkaDeterminismTest, "Strelka.FightCore.Det
 
 bool FStrelkaDeterminismTest::RunTest(const FString& Parameters)
 {
-	FFightMoveLibrary Lib;
+	FightTest::FWorld World;
 	TArray<FString> Errors;
-	if (!Lib.LoadFighter(TEXT("Sanya"), Errors))
+	if (!World.Load(Errors))
 	{
-		AddError(TEXT("Не загрузились приёмы Сани"));
+		AddError(TEXT("Не загрузился ростер"));
 		return false;
 	}
 	for (const FString& E : Errors) AddError(E);
+	const int32 NumFighters = World.Roster.Fighters.Num();
 
-	const int32 NumMatches = 200;
-	const int32 FramesPerMatch = 60 * 60; // минута боя
+	const int32 NumTapes = 200;
+	const int32 FramesPerTape = 90 * 60; // полторы минуты боя
 	int32 Mismatches = 0;
 	FRunStats Total;
 	uint64 LastHash = 0;
 
-	for (int32 M = 0; M < NumMatches; ++M)
+	for (int32 M = 0; M < NumTapes; ++M)
 	{
-		const FInputTape Tape = MakeTape(0xC0FFEE00u + (uint32)M * 7919u, FramesPerMatch);
+		// пары бойцов чередуются: Саня–Саня, Саня–Тамара, Тамара–Саня, Тамара–Тамара...
+		const Fc::MatchData Data = World.Data(M % NumFighters, (M / NumFighters) % NumFighters, true);
+		const FInputTape Tape = MakeTape(0xC0FFEE00u + (uint32)M * 7919u, FramesPerTape);
 		TArray<uint64> A, B, C;
 		FRunStats StatsA, StatsB, StatsC;
-		RunTape(Lib.Set, Tape, false, A, StatsA);
-		RunTape(Lib.Set, Tape, false, B, StatsB);
-		RunTape(Lib.Set, Tape, true, C, StatsC);
+		RunTape(Data, Tape, false, A, StatsA);
+		RunTape(Data, Tape, false, B, StatsB);
+		RunTape(Data, Tape, true, C, StatsC);
 
 		if (A != B)
 		{
 			++Mismatches;
-			AddError(FString::Printf(TEXT("Матч %d: повторный прогон дал другой хэш"), M));
+			AddError(FString::Printf(TEXT("Запись %d: повторный прогон дал другой хэш"), M));
 		}
 		if (A != C)
 		{
 			++Mismatches;
-			AddError(FString::Printf(TEXT("Матч %d: прогон с откатами дал другой хэш (состояние восстанавливается не полностью)"), M));
+			AddError(FString::Printf(TEXT("Запись %d: прогон с откатами дал другой хэш (состояние восстанавливается не полностью)"), M));
 		}
 		Total.Hits += StatsA.Hits;
 		Total.Rounds += StatsA.Rounds;
+		Total.Matches += StatsA.Matches;
+		Total.WallSplats += StatsA.WallSplats;
+		Total.SpinFrames += StatsA.SpinFrames;
+		Total.GroundFrames += StatsA.GroundFrames;
 		LastHash = A.Last();
 	}
 
-	// Тест не должен быть пустым: в записях обязаны случаться удары и нокауты.
-	TestTrue(TEXT("в записях есть попадания"), Total.Hits > NumMatches);
-	TestTrue(TEXT("в записях есть нокауты"), Total.Rounds > 0);
+	// Тест не должен быть пустым: в записях обязаны случаться удары, раунды и законченные матчи.
+	TestTrue(TEXT("в записях есть попадания"), Total.Hits > NumTapes);
+	TestTrue(TEXT("в записях есть смены раундов"), Total.Rounds > 0);
+	TestTrue(TEXT("в записях есть законченные матчи"), Total.Matches > 0);
+	TestTrue(TEXT("в записях есть подъёмы и перекаты"), Total.GroundFrames > 0);
 	TestEqual(TEXT("расхождений хэша"), Mismatches, 0);
 
 	// Цена сохранения состояния (цель ТЗ — меньше 0,1 мс).
@@ -147,7 +169,8 @@ bool FStrelkaDeterminismTest::RunTest(const FString& Parameters)
 	const double SaveMs = (FPlatformTime::Seconds() - T0) * 1000.0 / Reps;
 	TestTrue(TEXT("сохранение состояния быстрее 0,1 мс"), SaveMs < 0.1 && Copy.Frame == Reps - 1);
 
-	AddInfo(FString::Printf(TEXT("Матчей: %d x %d кадров, сверок хэша: %d на прогон, попаданий: %d, нокаутов: %d. sizeof(MatchState) = %d байт, сохранение = %.6f мс. Хэш последнего матча: %016llX"),
-		NumMatches, FramesPerMatch, FramesPerMatch / 60, Total.Hits, Total.Rounds, (int32)sizeof(Fc::MatchState), SaveMs, LastHash));
+	AddInfo(FString::Printf(TEXT("Записей: %d x %d кадров, сверок хэша: %d на прогон. Событий попаданий: %d, раундов: %d, матчей: %d, вмазок: %d, кадров Подкрута: %d, кадров подъёма/переката: %d. sizeof(MatchState) = %d байт, сохранение = %.6f мс. Хэш последней записи: %016llX"),
+		NumTapes, FramesPerTape, FramesPerTape / 60, Total.Hits, Total.Rounds, Total.Matches, Total.WallSplats, Total.SpinFrames, Total.GroundFrames,
+		(int32)sizeof(Fc::MatchState), SaveMs, LastHash));
 	return true;
 }

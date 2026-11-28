@@ -51,7 +51,8 @@ void AFighterActor::UpdateFromState(const Fc::Fighter& F)
 	const float Yaw = FMath::RadiansToDegrees(FMath::Atan2((float)F.FaceY, (float)F.FaceX));
 	SetActorLocationAndRotation(ToWorld(F.X, F.Y, F.Z), FRotator(0.f, Yaw, 0.f));
 
-	const bool bLying = (F.State == Fc::St_Air || F.State == Fc::St_Down || F.State == Fc::St_KO);
+	const bool bLying = (F.State == Fc::St_Air || F.State == Fc::St_Down || F.State == Fc::St_KO || F.State == Fc::St_Roll);
+	const bool bLow = F.Crouching || F.State == Fc::St_GetUp;
 	if (bLying)
 	{
 		// горизонтально вдоль «вперёд», как хёртбокс в симуляции
@@ -62,8 +63,8 @@ void AFighterActor::UpdateFromState(const Fc::Fighter& F)
 	}
 	else
 	{
-		const float Height = F.Crouching ? 85.f : 150.f;
-		const float Radius = F.Crouching ? 30.f : 28.f;
+		const float Height = bLow ? 85.f : 150.f;
+		const float Radius = bLow ? 30.f : 28.f;
 		Body->SetRelativeLocationAndRotation(FVector(0, 0, Height * 0.5f), FRotator::ZeroRotator);
 		Body->SetRelativeScale3D(FVector(Radius * 0.02f, Radius * 0.02f, Height * 0.01f));
 		Head->SetRelativeLocation(FVector(0, 0, Height + 14.f));
@@ -79,6 +80,8 @@ void AFighterActor::UpdateFromState(const Fc::Fighter& F)
 		{
 		case Fc::St_HitStun:
 		case Fc::St_Air:
+		case Fc::St_Spin:
+		case Fc::St_WallSplat:
 		case Fc::St_Thrown:    Color = FMath::Lerp(BaseColor, FLinearColor::White, 0.6f); break;
 		case Fc::St_BlockStun: Color = FMath::Lerp(BaseColor, FLinearColor(0.1f, 0.1f, 0.1f), 0.5f); break;
 		case Fc::St_Down:

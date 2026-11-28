@@ -1,117 +1,31 @@
-// Автотест 2: фреймдата из данных совпадает с фактической в симуляции.
-// Для каждого приёма из CSV: приём выполняется в упор по манекену, меряются стартап и преимущество
-// на блоке и на попадании. Плюс правила блока из таблицы раздела 5, контрхит, джаггл и вырыв из броска.
+// Автотест 2: фреймдата из данных совпадает с фактической в симуляции — для всех приёмов всех бойцов.
+// Приём выполняется в упор по манекену, меряются стартап и преимущество на блоке и на попадании.
+// Плюс правила раздела 5: таблица блока, контрхит, джаггл, «Подкрут», «Вмазка», добивание лежачего, броски.
 #include "Misc/AutomationTest.h"
-#include "FightMoveLoader.h"
-#include "FcSim.h"
+#include "FightTestUtil.h"
+
+using namespace FightTest;
 
 namespace
 {
-	enum class EDummy { GuardRight, NoGuard, StandGuard, CrouchGuard };
-
-	struct FProbe
+	int32 FindFirst(const FFightMoveLibrary& Lib, TFunctionRef<bool(const Fc::MoveDef&)> Pred)
 	{
-		bool bStarted = false;
-		bool bConnected = false;
-		int32 Startup = 0;          // от первого кадра приёма до попадания
-		int32 Result = Fc::Hr_None;
-		int32 Advantage = 0;
-		int32 DefenderStateAtHit = -1;
-		int32 Damage = 0;
-		int32 Hitstop = 0;
-	};
-
-	uint32 DirToRawP1(int32 Dir)
-	{
-		switch (Dir)
+		for (int32 I = 0; I < Lib.Set.Num; ++I)
 		{
-		case Fc::Dir_F:  return Fc::In_Right;
-		case Fc::Dir_B:  return Fc::In_Left;
-		case Fc::Dir_D:  return Fc::In_Down;
-		case Fc::Dir_U:  return Fc::In_Up;
-		case Fc::Dir_DF: return Fc::In_Down | Fc::In_Right;
-		case Fc::Dir_DB: return Fc::In_Down | Fc::In_Left;
-		case Fc::Dir_UF: return Fc::In_Up | Fc::In_Right;
-		case Fc::Dir_UB: return Fc::In_Up | Fc::In_Left;
-		default:         return 0;
+			if (Pred(Lib.Set.Moves[I])) return I;
 		}
+		return -1;
 	}
 
-	// Ввод атакующего (игрок 1) на кадре Frame, чтобы выполнить приём MoveIdx.
-	uint32 AttackerInput(const Fc::MoveSet& Moves, int32 MoveIdx, int32 Frame)
+	bool IsPlainRoot(const Fc::MoveDef& M)
 	{
-		const Fc::MoveDef& M = Moves.Moves[MoveIdx];
-		if (M.Parent < 0)
-		{
-			return (Frame <= 2) ? (DirToRawP1(M.Dir) | (uint32)M.Buttons) : 0;
-		}
-		const Fc::MoveDef& P = Moves.Moves[M.Parent];
-		if (Frame <= 2) return DirToRawP1(P.Dir) | (uint32)P.Buttons;
-		if (Frame >= 5 && Frame <= 6) return (uint32)M.Buttons;
-		return 0;
+		return M.Parent < 0 && M.Stance == Fc::Sn_Stand && M.Level != Fc::Lv_Throw;
 	}
 
-	// Игрок 2 стоит справа: его «назад» — вправо по экрану.
-	const uint32 kP2CrouchGuard = Fc::In_Down | Fc::In_Right;
-
-	FProbe Probe(const Fc::MoveSet& Moves, int32 MoveIdx, EDummy Dummy, uint32 DefenderExtra = 0, int32 ExtraFromFrame = 0)
+	// Долбит кнопки приёма (с его направлением), пока тот не начнётся.
+	uint32 MashMove(const Fc::MoveDef& M, int32 Frame)
 	{
-		const Fc::MoveDef& M = Moves.Moves[MoveIdx];
-		Fc::MatchState S;
-		Fc::InitMatch(S, 800);
-
-		uint32 DefHold = 0;
-		if (Dummy == EDummy::NoGuard) S.F[1].NoGuard = 1;
-		if (Dummy == EDummy::CrouchGuard) DefHold = kP2CrouchGuard;
-		if (Dummy == EDummy::GuardRight && M.Level == Fc::Lv_Low) DefHold = kP2CrouchGuard;
-
-		FProbe Out;
-		int32 StartFrame = 0, HitFrame = 0;
-		for (int32 Frame = 1; Frame <= 400; ++Frame)
-		{
-			const int32 HealthBefore = S.F[1].Health;
-			uint32 Def = DefHold;
-			if (DefenderExtra != 0 && Frame >= ExtraFromFrame && Frame < ExtraFromFrame + 2) Def |= DefenderExtra;
-			Fc::Step(S, Moves, AttackerInput(Moves, MoveIdx, Frame), Def);
-
-			const Fc::Fighter& A = S.F[0];
-			const Fc::Fighter& D = S.F[1];
-
-			if (!Out.bStarted && A.LastMoveIdx == MoveIdx)
-			{
-				Out.bStarted = true;
-				StartFrame = A.LastMoveStart;
-			}
-			if (Out.bStarted && !Out.bConnected && A.LastMoveIdx == MoveIdx)
-			{
-				// бросок «соединяется» в момент захвата, удар — в момент попадания
-				const bool bGrab = (D.State == Fc::St_Thrown);
-				if (bGrab || A.LastHitResult != Fc::Hr_None)
-				{
-					Out.bConnected = true;
-					HitFrame = S.Frame;
-					Out.Startup = HitFrame - StartFrame + 1;
-					Out.DefenderStateAtHit = D.State;
-					Out.Hitstop = S.Hitstop;
-					Out.Result = bGrab ? (int32)Fc::Hr_Throw : A.LastHitResult;
-				}
-			}
-			if (Out.bConnected)
-			{
-				Out.Damage += HealthBefore - D.Health;
-				if (A.LastMoveIdx == MoveIdx && A.LastHitResult != Fc::Hr_None) Out.Result = A.LastHitResult; // итог броска
-				if (Fc::IsActionable(A) && Fc::IsActionable(D) && A.ActionableSince > HitFrame && D.ActionableSince > HitFrame)
-				{
-					Out.Advantage = D.ActionableSince - A.ActionableSince;
-					break;
-				}
-			}
-			else if (Out.bStarted && Fc::IsActionable(A) && A.ActionableSince > StartFrame)
-			{
-				break; // промах
-			}
-		}
-		return Out;
+		return ((Frame % 4) < 2) ? (DirToRawP1(M.Dir) | (uint32)M.Buttons) : DirToRawP1(M.Dir);
 	}
 }
 
@@ -120,165 +34,464 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FStrelkaFrameDataTest, "Strelka.FightCore.Frame
 
 bool FStrelkaFrameDataTest::RunTest(const FString& Parameters)
 {
-	FFightMoveLibrary Lib;
+	FWorld World;
 	TArray<FString> Errors;
-	if (!Lib.LoadFighter(TEXT("Sanya"), Errors))
+	if (!World.Load(Errors))
 	{
-		AddError(TEXT("Не загрузились приёмы Сани"));
+		AddError(TEXT("Не загрузился ростер"));
 		return false;
 	}
 	for (const FString& E : Errors) AddError(E);
+	TestTrue(TEXT("в ростере минимум два бойца"), World.Roster.Fighters.Num() >= 2);
 
-	const Fc::MoveSet& Moves = Lib.Set;
-	TestTrue(TEXT("у Сани около 10 приёмов"), Moves.Num >= 10);
+	// Манекен всегда Саня (боец 0): его лаунчер нужен для проверки контрхита.
+	const FFightMoveLibrary& DummyLib = World.Roster.Fighters[0];
+	const int32 DummyLauncher = FindFirst(DummyLib, [](const Fc::MoveDef& M) { return IsPlainRoot(M) && M.HitEffect == Fc::Fx_Launch; });
 
-	for (int32 I = 0; I < Moves.Num; ++I)
+	for (int32 FighterIdx = 0; FighterIdx < World.Roster.Fighters.Num(); ++FighterIdx)
 	{
-		const Fc::MoveDef& M = Moves.Moves[I];
-		const FFightMoveRow& Row = Lib.Rows[I];
-		const FString& Id = Lib.Ids[I];
+		const FFightMoveLibrary& Lib = World.Roster.Fighters[FighterIdx];
+		const Fc::MoveSet& Moves = Lib.Set;
+		const Fc::MatchData Data = World.Data(FighterIdx, 0);
+		const FString Who = Lib.FighterName + TEXT(" ");
+		TestTrue(Who + TEXT("— около 10 приёмов"), Moves.Num >= 10);
 
-		if (M.Level == Fc::Lv_Throw)
-		{
-			// --- бросок: стартап, урон, вырыв верной и неверной кнопкой ---
-			const FProbe Grab = Probe(Moves, I, EDummy::StandGuard);
-			TestTrue(Id + TEXT(": бросок не блокируется"), Grab.bConnected && Grab.Result == Fc::Hr_Throw);
-			TestEqual(Id + TEXT(": стартап"), Grab.Startup, Row.Startup);
-			TestEqual(Id + TEXT(": урон"), Grab.Damage, Row.Damage);
-
-			const uint32 RightBtn = (uint32)M.BreakButton;
-			const uint32 WrongBtn = (M.BreakButton == Fc::In_1) ? (uint32)Fc::In_2 : (uint32)Fc::In_1;
-			const FProbe Broken = Probe(Moves, I, EDummy::StandGuard, RightBtn, Row.Startup + 8);
-			TestEqual(Id + TEXT(": вырыв верной кнопкой"), Broken.Result, (int32)Fc::Hr_ThrowBreak);
-			TestEqual(Id + TEXT(": после вырыва урона нет"), Broken.Damage, 0);
-			TestEqual(Id + TEXT(": после вырыва оба на нуле"), Broken.Advantage, 0);
-			const FProbe Wrong = Probe(Moves, I, EDummy::StandGuard, WrongBtn, Row.Startup + 8);
-			TestEqual(Id + TEXT(": неверная кнопка не вырывает"), Wrong.Damage, Row.Damage);
-			const FProbe Late = Probe(Moves, I, EDummy::StandGuard, RightBtn, Row.Startup + Fc::kThrowBreakWindow + 2);
-			TestEqual(Id + TEXT(": вырыв после окна не работает"), Late.Damage, Row.Damage);
-
-			const FProbe Ducked = Probe(Moves, I, EDummy::CrouchGuard);
-			TestFalse(Id + TEXT(": присед уходит от броска"), Ducked.bConnected);
-
-			AddInfo(FString::Printf(TEXT("%s %s [%s]: стартап %d, урон %d, вырыв есть"), *Id, *Row.Name, *Row.Input, Grab.Startup, Grab.Damage));
-			continue;
-		}
-
-		// --- на блоке ---
-		const FProbe Blocked = Probe(Moves, I, EDummy::GuardRight);
-		TestTrue(Id + TEXT(": приём выполнился и достал"), Blocked.bStarted && Blocked.bConnected);
-		TestEqual(Id + TEXT(": правильный блок блокирует"), Blocked.Result, (int32)Fc::Hr_Block);
-		TestEqual(Id + TEXT(": стартап"), Blocked.Startup, Row.Startup);
-		TestEqual(Id + TEXT(": на блоке"), Blocked.Advantage, Row.OnBlock);
-		TestEqual(Id + TEXT(": на блоке урона нет"), Blocked.Damage, 0);
-		TestEqual(Id + TEXT(": хитстоп"), Blocked.Hitstop, Row.Hitstop);
-
-		// --- на попадании ---
-		const FProbe Hit = Probe(Moves, I, EDummy::NoGuard);
-		TestEqual(Id + TEXT(": попадание"), Hit.Result, (int32)Fc::Hr_Hit);
-		TestEqual(Id + TEXT(": стартап на попадании"), Hit.Startup, Row.Startup);
-		FString HitText;
-		if (M.HitEffect == Fc::Fx_Launch)
-		{
-			TestEqual(Id + TEXT(": подброс"), Hit.DefenderStateAtHit, (int32)Fc::St_Air);
-			HitText = TEXT("подброс");
-		}
-		else if (M.HitEffect == Fc::Fx_Knockdown)
-		{
-			TestEqual(Id + TEXT(": нокдаун"), Hit.DefenderStateAtHit, (int32)Fc::St_Down);
-			HitText = TEXT("нокдаун");
-		}
-		else
-		{
-			TestEqual(Id + TEXT(": на попадании"), Hit.Advantage, Row.OnHit);
-			HitText = FString::Printf(TEXT("%+d"), Hit.Advantage);
-		}
-		TestEqual(Id + TEXT(": урон"), Hit.Damage, Row.Damage);
-
-		// --- таблица блока из раздела 5 ---
-		const FProbe VsStand = Probe(Moves, I, EDummy::StandGuard);
-		const FProbe VsCrouch = Probe(Moves, I, EDummy::CrouchGuard);
-		if (M.Level == Fc::Lv_High)
-		{
-			TestEqual(Id + TEXT(": верхний блокируется стоя"), VsStand.Result, (int32)Fc::Hr_Block);
-			TestFalse(Id + TEXT(": верхний проходит над сидящим"), VsCrouch.bConnected);
-		}
-		else if (M.Level == Fc::Lv_Mid)
-		{
-			TestEqual(Id + TEXT(": средний блокируется стоя"), VsStand.Result, (int32)Fc::Hr_Block);
-			TestEqual(Id + TEXT(": средний бьёт сидящего"), VsCrouch.Result, (int32)Fc::Hr_Hit);
-		}
-		else
-		{
-			TestEqual(Id + TEXT(": нижний бьёт стоящего"), VsStand.Result, (int32)Fc::Hr_Hit);
-			TestEqual(Id + TEXT(": нижний блокируется сидя"), VsCrouch.Result, (int32)Fc::Hr_Block);
-		}
-
-		AddInfo(FString::Printf(TEXT("%s %s [%s]: стартап %d (данные %d), на блоке %+d (данные %+d), на попадании %s, урон %d"),
-			*Id, *Row.Name, *Row.Input, Blocked.Startup, Row.Startup, Blocked.Advantage, Row.OnBlock, *HitText, Hit.Damage));
-	}
-
-	// --- правило раздела 5: самый быстрый удар — i10 ---
-	int32 Fastest = 999;
-	for (int32 I = 0; I < Moves.Num; ++I)
-	{
-		if (Moves.Moves[I].Parent < 0 && Moves.Moves[I].Level != Fc::Lv_Throw) Fastest = FMath::Min(Fastest, Moves.Moves[I].Startup);
-	}
-	TestEqual(TEXT("самый быстрый удар — i10"), Fastest, 10);
-
-	const int32 Jab = Lib.FindIndex(TEXT("SAN_001"));
-	const int32 Launcher = Lib.FindIndex(TEXT("SAN_014"));
-	if (!TestTrue(TEXT("есть джеб и лаунчер"), Jab >= 0 && Launcher >= 0)) return false;
-
-	// --- контрхит: джеб (i10) попадает в стартап лаунчера (i15): +20% урона, +4 кадра хитстопа ---
-	{
-		const Fc::MoveDef& L = Moves.Moves[Launcher];
-		// игрок 2: d/f = вниз + влево по экрану
-		const FProbe Ch = Probe(Moves, Jab, EDummy::StandGuard, (uint32)L.Buttons | Fc::In_Down | Fc::In_Left, 1);
-		TestEqual(TEXT("контрхит засчитан"), Ch.Result, (int32)Fc::Hr_Counter);
-		TestEqual(TEXT("контрхит: +20% урона"), Ch.Damage, Lib.Rows[Jab].Damage * 120 / 100);
-		TestEqual(TEXT("контрхит: +4 кадра хитстопа"), Ch.Hitstop, Lib.Rows[Jab].Hitstop + Fc::kCounterHitStopBonus);
-		TestEqual(TEXT("контрхит: преимущество"), Ch.Advantage, Lib.Rows[Jab].OnCH);
-	}
-
-	// --- джаггл: лаунчер, затем джебы по летящему; второй удар комбо — 70% урона ---
-	{
-		Fc::MatchState S;
-		Fc::InitMatch(S, 800);
-		S.F[1].NoGuard = 1;
-		const Fc::MoveDef& L = Moves.Moves[Launcher];
-		TArray<int32> Drops;
-		bool bWasAir = false;
-		for (int32 Frame = 1; Frame <= 200 && Drops.Num() < 2; ++Frame)
-		{
-			uint32 In = 0;
-			if (Frame <= 2) In = DirToRawP1(L.Dir) | (uint32)L.Buttons;
-			else if (bWasAir && (Frame % 4) < 2) In = Fc::In_1; // долбим джеб
-			const int32 Before = S.F[1].Health;
-			Fc::Step(S, Moves, In, 0);
-			if (S.F[1].Health < Before) Drops.Add(Before - S.F[1].Health);
-			bWasAir |= (S.F[1].State == Fc::St_Air);
-		}
-		TestTrue(TEXT("лаунчер подбросил"), bWasAir);
-		if (TestEqual(TEXT("джаггл: джеб достал летящего"), Drops.Num(), 2))
-		{
-			TestEqual(TEXT("джаггл: лаунчер — полный урон"), Drops[0], Lib.Rows[Launcher].Damage);
-			TestEqual(TEXT("джаггл: второй удар — 70%"), Drops[1], FMath::Max(1, Lib.Rows[Jab].Damage * 70 / 100));
-		}
-	}
-
-	// --- сайдстеп уходит от прямого удара, но не от самонаводящегося ---
-	{
+		// ================= каждый приём из CSV =================
 		for (int32 I = 0; I < Moves.Num; ++I)
 		{
 			const Fc::MoveDef& M = Moves.Moves[I];
-			if (M.Parent >= 0 || M.Level == Fc::Lv_Throw || M.LowStance) continue;
+			const FFightMoveRow& Row = Lib.Rows[I];
+			const FString& Id = Lib.Ids[I];
+
+			if (M.Level == Fc::Lv_Throw)
+			{
+				// --- бросок: стартап, урон, вырыв верной и неверной кнопкой ---
+				const bool bChain = M.Parent >= 0;
+				const int32 Total = Row.Damage + (bChain ? Lib.Rows[M.Parent].Damage : 0);
+				const int32 Connect = ExpectedConnectFrame(Moves, I);
+
+				const FProbe Grab = Probe(Data, I, EDummy::StandGuard);
+				TestTrue(Id + TEXT(": бросок не блокируется"), Grab.bConnected && Grab.Result == Fc::Hr_Throw);
+				TestEqual(Id + TEXT(": стартап"), Grab.Startup, Row.Startup);
+				TestEqual(Id + TEXT(": кадр захвата"), Grab.ConnectFrame, Connect);
+				TestEqual(Id + TEXT(": урон"), Grab.Damage, Total);
+
+				const uint32 Both = Fc::In_1 | Fc::In_2;
+				const uint32 RightBtn = (uint32)M.BreakButton;
+				// для вырыва «1+2» неверный ввод — одна кнопка из двух; для одиночного — другая кнопка
+				const uint32 WrongBtn = (RightBtn == Both) ? (uint32)Fc::In_1 : (Both & ~RightBtn);
+
+				const FProbe Broken = Probe(Data, I, EDummy::StandGuard, RightBtn, Connect + 8);
+				TestEqual(Id + TEXT(": вырыв верной кнопкой"), Broken.Result, (int32)Fc::Hr_ThrowBreak);
+				TestEqual(Id + TEXT(": после вырыва звено урона не наносит"), Broken.Damage, Total - Row.Damage);
+				TestEqual(Id + TEXT(": после вырыва оба на нуле"), Broken.Advantage, 0);
+				const FProbe Wrong = Probe(Data, I, EDummy::StandGuard, WrongBtn, Connect + 8);
+				TestEqual(Id + TEXT(": неверная кнопка не вырывает"), Wrong.Damage, Total);
+				const FProbe Late = Probe(Data, I, EDummy::StandGuard, RightBtn, Connect + Fc::kThrowBreakWindow + 2);
+				TestEqual(Id + TEXT(": вырыв после окна не работает"), Late.Damage, Total);
+
+				if (!bChain)
+				{
+					const FProbe Ducked = Probe(Data, I, EDummy::CrouchGuard);
+					TestFalse(Id + TEXT(": присед уходит от броска"), Ducked.bConnected);
+				}
+
+				AddInfo(FString::Printf(TEXT("%s %s [%s]: стартап %d, урон %d%s, вырыв проверен"), *Id, *Row.Name, *Row.Input,
+					Grab.Startup, Grab.Damage, bChain ? TEXT(" (с первым звеном)") : TEXT("")));
+				continue;
+			}
+
+			// --- на блоке ---
+			const FProbe Blocked = Probe(Data, I, EDummy::GuardRight);
+			TestTrue(Id + TEXT(": приём выполнился и достал"), Blocked.bStarted && Blocked.bConnected);
+			TestEqual(Id + TEXT(": правильный блок блокирует"), Blocked.Result, (int32)Fc::Hr_Block);
+			TestEqual(Id + TEXT(": стартап"), Blocked.Startup, Row.Startup);
+			TestEqual(Id + TEXT(": на блоке"), Blocked.Advantage, Row.OnBlock);
+			TestEqual(Id + TEXT(": на блоке урона нет"), Blocked.Damage, 0);
+			TestEqual(Id + TEXT(": хитстоп"), Blocked.Hitstop, Row.Hitstop);
+
+			// --- на попадании ---
+			const FProbe Hit = Probe(Data, I, EDummy::NoGuard);
+			TestEqual(Id + TEXT(": попадание"), Hit.Result, (int32)Fc::Hr_Hit);
+			TestEqual(Id + TEXT(": стартап на попадании"), Hit.Startup, Row.Startup);
+			FString HitText;
+			if (M.HitEffect == Fc::Fx_Launch)
+			{
+				TestEqual(Id + TEXT(": подброс"), Hit.DefenderStateAtHit, (int32)Fc::St_Air);
+				HitText = TEXT("подброс");
+			}
+			else if (M.HitEffect == Fc::Fx_Knockdown)
+			{
+				TestEqual(Id + TEXT(": нокдаун"), Hit.DefenderStateAtHit, (int32)Fc::St_Down);
+				HitText = TEXT("нокдаун");
+			}
+			else
+			{
+				TestEqual(Id + TEXT(": на попадании"), Hit.Advantage, Row.OnHit);
+				HitText = FString::Printf(TEXT("%+d"), Hit.Advantage);
+			}
+			TestEqual(Id + TEXT(": урон"), Hit.Damage, Row.Damage);
+
+			// --- таблица блока из раздела 5 ---
+			const FProbe VsStand = Probe(Data, I, EDummy::StandGuard);
+			const FProbe VsCrouch = Probe(Data, I, EDummy::CrouchGuard);
+			if (M.Level == Fc::Lv_High)
+			{
+				TestEqual(Id + TEXT(": верхний блокируется стоя"), VsStand.Result, (int32)Fc::Hr_Block);
+				TestFalse(Id + TEXT(": верхний проходит над сидящим"), VsCrouch.bConnected);
+			}
+			else if (M.Level == Fc::Lv_Mid)
+			{
+				TestEqual(Id + TEXT(": средний блокируется стоя"), VsStand.Result, (int32)Fc::Hr_Block);
+				TestEqual(Id + TEXT(": средний бьёт сидящего"), VsCrouch.Result, (int32)Fc::Hr_Hit);
+			}
+			else
+			{
+				TestEqual(Id + TEXT(": нижний бьёт стоящего"), VsStand.Result, (int32)Fc::Hr_Hit);
+				TestEqual(Id + TEXT(": нижний блокируется сидя"), VsCrouch.Result, (int32)Fc::Hr_Block);
+			}
+
+			AddInfo(FString::Printf(TEXT("%s %s [%s]: стартап %d (данные %d), на блоке %+d (данные %+d), на попадании %s, урон %d"),
+				*Id, *Row.Name, *Row.Input, Blocked.Startup, Row.Startup, Blocked.Advantage, Row.OnBlock, *HitText, Hit.Damage));
+		}
+
+		// ================= правила раздела 5 =================
+		int32 Fastest = 999;
+		bool bHasLauncher15 = false;
+		for (int32 I = 0; I < Moves.Num; ++I)
+		{
+			const Fc::MoveDef& M = Moves.Moves[I];
+			if (!IsPlainRoot(M)) continue;
+			Fastest = FMath::Min(Fastest, M.Startup);
+			bHasLauncher15 |= (M.HitEffect == Fc::Fx_Launch && M.Startup == 15);
+		}
+		TestEqual(Who + TEXT("— самый быстрый удар стоя i10"), Fastest, 10);
+		TestTrue(Who + TEXT("— есть лаунчер i15"), bHasLauncher15);
+
+		const int32 Jab = FindFirst(Lib, [](const Fc::MoveDef& M) { return IsPlainRoot(M) && M.Startup == 10 && M.Dir == Fc::Dir_N; });
+		const int32 Launcher = FindFirst(Lib, [](const Fc::MoveDef& M) { return IsPlainRoot(M) && M.HitEffect == Fc::Fx_Launch; });
+		if (!TestTrue(Who + TEXT("— есть джеб и лаунчер"), Jab >= 0 && Launcher >= 0 && DummyLauncher >= 0)) continue;
+		const Fc::MoveDef& JabDef = Moves.Moves[Jab];
+		const Fc::MoveDef& LauncherDef = Moves.Moves[Launcher];
+		const int32 JabDamage = Lib.Rows[Jab].Damage;
+
+		// --- контрхит: джеб (i10) попадает в стартап лаунчера манекена (i15) ---
+		{
+			const Fc::MoveDef& L = DummyLib.Set.Moves[DummyLauncher];
+			// игрок 2 стоит справа: его «вперёд» — влево по экрану
+			uint32 DefIn = (uint32)L.Buttons;
+			if (L.Dir == Fc::Dir_DF) DefIn |= Fc::In_Down | Fc::In_Left;
+			const FProbe Ch = Probe(Data, Jab, EDummy::StandGuard, DefIn, 1);
+			TestEqual(Who + TEXT("— контрхит засчитан"), Ch.Result, (int32)Fc::Hr_Counter);
+			TestEqual(Who + TEXT("— контрхит: +20% урона"), Ch.Damage, JabDamage * 120 / 100);
+			TestEqual(Who + TEXT("— контрхит: +4 кадра хитстопа"), Ch.Hitstop, Lib.Rows[Jab].Hitstop + Fc::kCounterHitStopBonus);
+			TestEqual(Who + TEXT("— контрхит: преимущество"), Ch.Advantage, Lib.Rows[Jab].OnCH);
+		}
+
+		// --- джаггл: лаунчер, затем джебы по летящему; второй удар комбо — 70% урона ---
+		{
+			Fc::MatchState S;
+			Fc::InitMatch(S, 800);
+			S.F[1].NoGuard = 1;
+			TArray<int32> Drops;
+			bool bWasAir = false;
+			for (int32 Frame = 1; Frame <= 200 && Drops.Num() < 2; ++Frame)
+			{
+				uint32 In = 0;
+				if (Frame <= 2) In = DirToRawP1(LauncherDef.Dir) | (uint32)LauncherDef.Buttons;
+				else if (bWasAir) In = MashMove(JabDef, Frame);
+				const int32 Before = S.F[1].Health;
+				Fc::Step(S, Data, In, 0);
+				if (S.F[1].Health < Before) Drops.Add(Before - S.F[1].Health);
+				bWasAir |= (S.F[1].State == Fc::St_Air);
+			}
+			TestTrue(Who + TEXT("— лаунчер подбросил"), bWasAir);
+			if (TestEqual(Who + TEXT("— джаггл: джеб достал летящего"), Drops.Num(), 2))
+			{
+				TestEqual(Who + TEXT("— джаггл: лаунчер — полный урон"), Drops[0], Lib.Rows[Launcher].Damage);
+				TestEqual(Who + TEXT("— джаггл: второй удар — 70%"), Drops[1], FMath::Max(1, JabDamage * 70 / 100));
+			}
+		}
+
+		// --- «Подкрут»: один раз за комбо закручивает летящего, после него комбо продолжается ---
+		{
+			const int32 SpinIdx = FindFirst(Lib, [](const Fc::MoveDef& M) { return IsPlainRoot(M) && M.Spin; });
+			if (TestTrue(Who + TEXT("— есть приём с Подкрутом"), SpinIdx >= 0))
+			{
+				const Fc::MoveDef& Sp = Moves.Moves[SpinIdx];
+				Fc::MatchState S;
+				Fc::InitMatch(S, 800);
+				S.F[1].NoGuard = 1;
+				bool bWasAir = false, bSpun = false, bRelaunched = false;
+				int32 Spins = 0, PrevState = Fc::St_Idle;
+				for (int32 Frame = 1; Frame <= 300; ++Frame)
+				{
+					uint32 In = 0;
+					if (Frame <= 2) In = DirToRawP1(LauncherDef.Dir) | (uint32)LauncherDef.Buttons;
+					else if (bWasAir) In = MashMove(Sp, Frame); // и до, и после подкрута бьём тем же приёмом
+					Fc::Step(S, Data, In, 0);
+					const int32 State = S.F[1].State;
+					bWasAir |= (State == Fc::St_Air);
+					if (State == Fc::St_Spin && PrevState != Fc::St_Spin) { bSpun = true; ++Spins; }
+					if (bSpun && State == Fc::St_Air && PrevState == Fc::St_Spin) bRelaunched = true;
+					PrevState = State;
+					if (Fc::IsActionable(S.F[1]) && bWasAir) break;
+				}
+				TestTrue(Who + TEXT("— Подкрут закрутил летящего"), bSpun);
+				TestTrue(Who + TEXT("— после Подкрута комбо продолжается"), bRelaunched);
+				TestEqual(Who + TEXT("— Подкрут один раз за комбо"), Spins, 1);
+			}
+		}
+
+		// --- «Вмазка»: у стены удар с меткой прибивает к стене, в центре арены — нет ---
+		{
+			const int32 WallIdx = FindFirst(Lib, [](const Fc::MoveDef& M) { return IsPlainRoot(M) && M.WallSplat && M.HitEffect == Fc::Fx_Stun; });
+			if (TestTrue(Who + TEXT("— есть приём с Вмазкой"), WallIdx >= 0))
+			{
+				const Fc::MoveDef& W = Moves.Moves[WallIdx];
+				for (int32 Pass = 0; Pass < 2; ++Pass)
+				{
+					const bool bAtWall = (Pass == 0);
+					const Fc::MatchData WallData = World.Data(FighterIdx, 0, true); // стены на ±4000
+					Fc::MatchState S;
+					// манекен в 100 мм от правой стены: 4000 - радиус 300 - 100 = 3600 = сдвиг + 400
+					Fc::InitMatch(S, 800, 0, 0, bAtWall ? 3200 : 0);
+					S.F[1].NoGuard = 1;
+					bool bSplat = false, bEvent = false;
+					TArray<int32> Drops;
+					for (int32 Frame = 1; Frame <= 160; ++Frame)
+					{
+						uint32 In = 0;
+						if (Frame <= 2) In = DirToRawP1(W.Dir) | (uint32)W.Buttons;
+						else if (bSplat) In = MashMove(JabDef, Frame); // короткое комбо у стены
+						const int32 Before = S.F[1].Health;
+						const int32 EventsBefore = S.EventCount;
+						Fc::Step(S, WallData, In, 0);
+						if (S.F[1].Health < Before) Drops.Add(Before - S.F[1].Health);
+						if (S.EventCount != EventsBefore && S.EventResult == Fc::Hr_WallSplat) bEvent = true;
+						bSplat |= (S.F[1].State == Fc::St_WallSplat);
+						if (bSplat && S.F[1].State == Fc::St_Down) break;
+					}
+					if (bAtWall)
+					{
+						TestTrue(Who + TEXT("— Вмазка: у стены соперник прибит"), bSplat && bEvent);
+						if (TestTrue(Who + TEXT("— Вмазка: комбо у стены достаёт"), Drops.Num() >= 2))
+						{
+							TestEqual(Who + TEXT("— Вмазка: второй удар — 70%"), Drops[1], FMath::Max(1, JabDamage * 70 / 100));
+						}
+					}
+					else
+					{
+						TestFalse(Who + TEXT("— Вмазка: в центре арены её нет"), bSplat);
+					}
+				}
+			}
+		}
+
+		// --- лежачий: достаётся только приёмами с меткой, урон вдвое меньше ---
+		{
+			const int32 DownerIdx = FindFirst(Lib, [](const Fc::MoveDef& M) { return IsPlainRoot(M) && M.HitEffect == Fc::Fx_Knockdown; });
+			const int32 GroundIdx = FindFirst(Lib, [](const Fc::MoveDef& M) { return IsPlainRoot(M) && M.HitsGround; });
+			if (TestTrue(Who + TEXT("— есть нокдаун и добивание"), DownerIdx >= 0 && GroundIdx >= 0))
+			{
+				const Fc::MoveDef& Downer = Moves.Moves[DownerIdx];
+				for (int32 Pass = 0; Pass < 2; ++Pass)
+				{
+					// проход 0 — добиваем приёмом с меткой, проход 1 — джебом (не должен достать)
+					const Fc::MoveDef& Follow = (Pass == 0) ? Moves.Moves[GroundIdx] : JabDef;
+					Fc::MatchState S;
+					Fc::InitMatch(S, 800);
+					S.F[1].NoGuard = 1;
+					TArray<int32> Drops;
+					bool bWasDown = false, bHitWhileDown = false;
+					for (int32 Frame = 1; Frame <= 200; ++Frame)
+					{
+						uint32 In = 0;
+						if (Frame <= 2) In = DirToRawP1(Downer.Dir) | (uint32)Downer.Buttons;
+						else if (bWasDown) In = MashMove(Follow, Frame);
+						const int32 Before = S.F[1].Health;
+						const bool bDownBefore = (S.F[1].State == Fc::St_Down);
+						Fc::Step(S, Data, In, 0);
+						if (S.F[1].Health < Before)
+						{
+							Drops.Add(Before - S.F[1].Health);
+							if (bDownBefore) bHitWhileDown = true;
+						}
+						bWasDown |= (S.F[1].State == Fc::St_Down);
+						if (bWasDown && S.F[1].State != Fc::St_Down) break; // манекен начал вставать
+					}
+					TestTrue(Who + TEXT("— нокдаун уложил"), bWasDown);
+					if (Pass == 0)
+					{
+						TestTrue(Who + TEXT("— добивание достаёт лежачего"), bHitWhileDown);
+						if (Drops.Num() >= 2)
+						{
+							TestEqual(Who + TEXT("— добивание: половина урона"), Drops[1], FMath::Max(1, Lib.Rows[GroundIdx].Damage * Fc::kGroundDamagePct / 100));
+						}
+					}
+					else
+					{
+						TestFalse(Who + TEXT("— обычный удар лежачего не достаёт"), bHitWhileDown);
+					}
+				}
+			}
+		}
+
+		// --- сайдстеп уходит от прямого удара, но не от самонаводящегося ---
+		for (int32 I = 0; I < Moves.Num; ++I)
+		{
+			const Fc::MoveDef& M = Moves.Moves[I];
+			if (!IsPlainRoot(M) || M.LowStance) continue;
 			if (M.Startup < 12) continue; // шаг должен успеть увести с линии
 			// манекен шагает в сторону одновременно с началом удара
-			const FProbe Stepped = Probe(Moves, I, EDummy::NoGuard, Fc::In_Up, 1);
+			const FProbe Stepped = Probe(Data, I, EDummy::NoGuard, Fc::In_Up, 1);
 			if (M.Homing) TestTrue(Lib.Ids[I] + TEXT(": самонаводящийся ловит сайдстеп"), Stepped.bConnected);
 			else TestFalse(Lib.Ids[I] + TEXT(": сайдстеп уводит от прямого удара"), Stepped.bConnected);
 		}
+
+		// --- скорость шага берётся из данных бойца ---
+		{
+			Fc::MatchState S;
+			Fc::InitMatch(S, 6000);
+			const int32 X0 = S.F[0].X;
+			for (int32 Frame = 0; Frame < 30; ++Frame) Fc::Step(S, Data, Fc::In_Right, 0);
+			TestEqual(Who + TEXT("— шаг вперёд по данным"), S.F[0].X - X0, 30 * Moves.WalkFwd);
+		}
+	}
+
+	// =====================================================================================
+	// Общие правила (на Сане против Сани)
+	// =====================================================================================
+	const Fc::MatchData Data = World.Data(0, 0);
+	const FFightMoveLibrary& San = World.Roster.Fighters[0];
+	const int32 Jab = San.FindIndex(TEXT("SAN_001"));
+	const int32 Launcher = San.FindIndex(TEXT("SAN_014"));
+	const int32 Sweep = San.FindIndex(TEXT("SAN_020"));
+	const int32 GroundKick = San.FindIndex(TEXT("SAN_023"));
+	if (!TestTrue(TEXT("у Сани есть джеб, лаунчер, подсечка и удар с пола"), Jab >= 0 && Launcher >= 0 && Sweep >= 0 && GroundKick >= 0)) return false;
+	const Fc::MoveDef& JabDef = San.Set.Moves[Jab];
+	const Fc::MoveDef& LauncherDef = San.Set.Moves[Launcher];
+	const Fc::MoveDef& SweepDef = San.Set.Moves[Sweep];
+
+	// --- с пола: перекат, удар с пола, просто встать; технический подъём после подброса ---
+	{
+		// что делает сбитый манекен (игрок 2): 0 — ничего, 1 — держит «вверх», 2 — жмёт удар с пола
+		for (int32 Mode = 0; Mode < 3; ++Mode)
+		{
+			Fc::MatchState S;
+			Fc::InitMatch(S, 800);
+			S.F[1].NoGuard = 1;
+			bool bDown = false, bRoll = false, bGetUp = false, bGroundAttack = false;
+			int32 DownFrames = 0;
+			for (int32 Frame = 1; Frame <= 260; ++Frame)
+			{
+				const uint32 In0 = (Frame <= 2) ? (DirToRawP1(SweepDef.Dir) | (uint32)SweepDef.Buttons) : 0u;
+				uint32 In1 = 0;
+				if (bDown && Mode == 1) In1 = Fc::In_Up;
+				if (bDown && Mode == 2 && (Frame % 4) < 2) In1 = (uint32)San.Set.Moves[GroundKick].Buttons;
+				Fc::Step(S, Data, In0, In1);
+				const Fc::Fighter& D = S.F[1];
+				if (D.State == Fc::St_Down) { bDown = true; ++DownFrames; }
+				bRoll |= (D.State == Fc::St_Roll);
+				bGetUp |= (D.State == Fc::St_GetUp);
+				bGroundAttack |= (D.State == Fc::St_Attack && D.MoveIdx == GroundKick);
+				if (bDown && Fc::IsActionable(D)) break;
+			}
+			TestTrue(TEXT("подсечка сбила с ног"), bDown);
+			if (Mode == 0)
+			{
+				TestTrue(TEXT("без ввода боец встаёт сам"), bGetUp && !bRoll && !bGroundAttack);
+				TestTrue(TEXT("лежать можно не дольше предела"), DownFrames >= Fc::kDownMaxFrames && DownFrames <= Fc::kDownMaxFrames + 12);
+			}
+			if (Mode == 1) TestTrue(TEXT("«вверх» лёжа — перекат в сторону"), bRoll);
+			if (Mode == 2) TestTrue(TEXT("кнопка лёжа — удар с пола"), bGroundAttack);
+		}
+
+		for (int32 Mode = 0; Mode < 2; ++Mode)
+		{
+			// технический подъём: манекен жмёт кнопку перед приземлением (Mode 1) или не жмёт (Mode 0)
+			Fc::MatchState S;
+			Fc::InitMatch(S, 800);
+			S.F[1].NoGuard = 1;
+			bool bAir = false, bLay = false, bTech = false;
+			for (int32 Frame = 1; Frame <= 260; ++Frame)
+			{
+				const uint32 In0 = (Frame <= 2) ? (DirToRawP1(LauncherDef.Dir) | (uint32)LauncherDef.Buttons) : 0u;
+				const uint32 In1 = (Mode == 1 && bAir && (Frame % 4) < 2) ? (uint32)Fc::In_1 : 0u;
+				Fc::Step(S, Data, In0, In1);
+				const Fc::Fighter& D = S.F[1];
+				bAir |= (D.State == Fc::St_Air);
+				bLay |= (D.State == Fc::St_Down);
+				bTech |= (D.State == Fc::St_GetUp && !bLay);
+				if (bAir && Fc::IsActionable(D)) break;
+			}
+			if (Mode == 1) TestTrue(TEXT("технический подъём: встаёт, не полежав"), bTech && !bLay);
+			else TestTrue(TEXT("без кнопки после подброса лежит"), bLay && !bTech);
+		}
+	}
+
+	// --- удары при вставании и из приседа не выходят из стойки ---
+	{
+		const int32 Ws = FindFirst(San, [](const Fc::MoveDef& M) { return M.Stance == Fc::Sn_WhileStanding; });
+		const int32 Fc_ = FindFirst(San, [](const Fc::MoveDef& M) { return M.Stance == Fc::Sn_FullCrouch; });
+		if (TestTrue(TEXT("у Сани есть WS и FC приёмы"), Ws >= 0 && Fc_ >= 0))
+		{
+			Fc::MatchState S;
+			Fc::InitMatch(S);
+			const uint32 Btn = (uint32)San.Set.Moves[Ws].Buttons;
+			for (int32 Frame = 1; Frame <= 10; ++Frame) Fc::Step(S, Data, (Frame >= 3 && Frame <= 4) ? Btn : 0u, 0);
+			TestTrue(TEXT("та же кнопка стоя даёт обычный приём, а не WS"), S.F[0].LastMoveIdx >= 0 && S.F[0].LastMoveIdx != Ws);
+		}
+	}
+
+	// --- раунды: нокаут -> пауза -> новый раунд; матч до 2 побед ---
+	{
+		Fc::MatchState S;
+		Fc::InitMatch(S, 800, 60, 2);
+		TestEqual(TEXT("раунд 1"), S.Round, 1);
+		TestEqual(TEXT("таймер 60 с"), S.Timer, 60 * Fc::kTickRate);
+		int32 LastRound = 0, RoundEnds = 0, PrevPhase = Fc::Ph_Fight;
+		for (int32 Frame = 1; Frame <= 1200 && S.Phase != Fc::Ph_MatchOver; ++Frame)
+		{
+			if (S.Round != LastRound)
+			{
+				// в начале каждого раунда у соперника остаётся 3 здоровья (белый ящик: правим состояние прямо в тесте)
+				LastRound = S.Round;
+				TestEqual(TEXT("новый раунд: здоровье восстановлено"), S.F[1].Health, Fc::kMaxHealth);
+				TestEqual(TEXT("новый раунд: таймер сброшен"), S.Timer, 60 * Fc::kTickRate);
+				S.F[1].Health = 3;
+				S.F[1].NoGuard = 1;
+			}
+			Fc::Step(S, Data, MashMove(JabDef, Frame), 0);
+			if (S.Phase == Fc::Ph_RoundEnd && PrevPhase == Fc::Ph_Fight) ++RoundEnds;
+			PrevPhase = S.Phase;
+		}
+		TestEqual(TEXT("матч закончен"), S.Phase, (int32)Fc::Ph_MatchOver);
+		TestEqual(TEXT("сыграно два раунда"), RoundEnds, 2);
+		TestEqual(TEXT("победы игрока 1"), S.Wins[0], 2);
+		TestEqual(TEXT("победы игрока 2"), S.Wins[1], 0);
+		TestEqual(TEXT("победитель матча"), S.MatchWinner, 0);
+
+		const uint64 HashOver = Fc::HashState(S);
+		const int32 FrameOver = S.Frame;
+		for (int32 K = 0; K < 30; ++K) Fc::Step(S, Data, Fc::In_1, Fc::In_1);
+		TestTrue(TEXT("после конца матча бой стоит"), S.Frame == FrameOver + 30 && S.F[1].Health == 0 && S.Phase == Fc::Ph_MatchOver && HashOver != 0);
+	}
+
+	// --- время вышло: побеждает тот, у кого больше здоровья; при равенстве — ничья, очко обоим ---
+	{
+		Fc::MatchState S;
+		Fc::InitMatch(S, 2000, 1, 2);
+		S.F[1].Health = 100;
+		for (int32 Frame = 0; Frame < 61 && S.Phase == Fc::Ph_Fight; ++Frame) Fc::Step(S, Data, 0, 0);
+		TestEqual(TEXT("время вышло: раунд окончен"), S.Phase, (int32)Fc::Ph_RoundEnd);
+		TestEqual(TEXT("время вышло: победил тот, у кого больше здоровья"), S.RoundWinner, 0);
+		TestTrue(TEXT("время вышло: очко победителю"), S.Wins[0] == 1 && S.Wins[1] == 0);
+
+		Fc::InitMatch(S, 2000, 1, 2);
+		for (int32 Frame = 0; Frame < 61 && S.Phase == Fc::Ph_Fight; ++Frame) Fc::Step(S, Data, 0, 0);
+		TestEqual(TEXT("равное здоровье: ничья"), S.RoundWinner, -1);
+		TestTrue(TEXT("ничья: очко обоим"), S.Wins[0] == 1 && S.Wins[1] == 1);
 	}
 
 	// --- движение: рывок f,f и бэкдэш b,b ---
@@ -290,7 +503,7 @@ bool FStrelkaFrameDataTest::RunTest(const FString& Parameters)
 		bool bDashed = false;
 		for (int32 Frame = 0; Frame < 30; ++Frame)
 		{
-			Fc::Step(S, Moves, Frame < (int32)UE_ARRAY_COUNT(Tape) ? Tape[Frame] : 0, 0);
+			Fc::Step(S, Data, Frame < (int32)UE_ARRAY_COUNT(Tape) ? Tape[Frame] : 0, 0);
 			bDashed |= (S.F[0].State == Fc::St_Dash);
 		}
 		TestTrue(TEXT("f,f даёт рывок"), bDashed && S.F[0].X > X0 + 1000);
@@ -300,7 +513,7 @@ bool FStrelkaFrameDataTest::RunTest(const FString& Parameters)
 		bool bBack = false;
 		for (int32 Frame = 0; Frame < 30; ++Frame)
 		{
-			Fc::Step(S, Moves, Frame < (int32)UE_ARRAY_COUNT(Tape2) ? Tape2[Frame] : 0, 0);
+			Fc::Step(S, Data, Frame < (int32)UE_ARRAY_COUNT(Tape2) ? Tape2[Frame] : 0, 0);
 			bBack |= (S.F[0].State == Fc::St_Backdash);
 		}
 		TestTrue(TEXT("b,b даёт бэкдэш"), bBack && S.F[0].X < X0 - 800);
@@ -311,23 +524,28 @@ bool FStrelkaFrameDataTest::RunTest(const FString& Parameters)
 		for (int32 Frame = 0; Frame < 40; ++Frame)
 		{
 			const uint32 In = (Frame < 2 || (Frame >= 16 && Frame < 18)) ? (uint32)Fc::In_Right : 0u;
-			Fc::Step(S, Moves, In, 0);
+			Fc::Step(S, Data, In, 0);
 			bSlowDash |= (S.F[0].State == Fc::St_Dash);
 		}
 		TestFalse(TEXT("f ... f через 16 кадров — не рывок"), bSlowDash);
 	}
 
-	// --- push-box: бойцы не проходят друг сквозь друга ---
+	// --- push-box и стены: бойцы не проходят друг сквозь друга и не выходят из арены ---
 	{
 		Fc::MatchState S;
 		Fc::InitMatch(S);
 		int32 MinDist = 100000;
 		for (int32 Frame = 0; Frame < 300; ++Frame)
 		{
-			Fc::Step(S, Moves, Fc::In_Right, Fc::In_Left); // оба идут навстречу
+			Fc::Step(S, Data, Fc::In_Right, Fc::In_Left); // оба идут навстречу
 			MinDist = FMath::Min(MinDist, S.F[1].X - S.F[0].X);
 		}
 		TestTrue(TEXT("push-box держит дистанцию"), MinDist >= 2 * Fc::kPushRadius - 2);
+
+		const Fc::MatchData WallData = World.Data(0, 0, true);
+		Fc::InitMatch(S);
+		for (int32 Frame = 0; Frame < 600; ++Frame) Fc::Step(S, WallData, Fc::In_Left, Fc::In_Left); // оба пятятся/идут влево
+		TestTrue(TEXT("стена не выпускает из арены"), S.F[0].X >= -4000 + Fc::kPushRadius - 2 && S.F[1].X <= 4000);
 	}
 
 	return true;
