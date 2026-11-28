@@ -19,10 +19,19 @@ public:
 
 	void UpdateFromState(const Fc::MatchState& S, float DeltaSeconds, bool bSnap);
 
+	/** Тряска от удара, сантиметры; сама затухает. Только картинка. */
+	void AddShake(float AmplitudeCm) { ShakeAmp = FMath::Max(ShakeAmp, AmplitudeCm); }
+
+	/** VHS-фильтр (раздел 10 ТЗ): 0 — выкл, 1 — лёгкий, 2 — полный. */
+	void SetVhsLevel(int32 Level);
+
 private:
 	UPROPERTY(VisibleAnywhere, Category = "Camera") TObjectPtr<UCameraComponent> Camera;
 
 	float AxisYaw = 0.f;
 	FVector Focus = FVector::ZeroVector;
 	float Distance = 600.f;
+	float ShakeAmp = 0.f;
+	float ShakeTime = 0.f;
+	int32 VhsLevel = -1;
 };

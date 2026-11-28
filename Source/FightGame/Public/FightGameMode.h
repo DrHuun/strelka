@@ -60,6 +60,8 @@ public:
 		FText OverlayFooter;
 		TArray<FText> MoveColumns;          // мувлист в паузе: столбцы таблицы
 		float Scale = 1.f;                  // масштаб HUD, 0.8–1.2
+		FLinearColor ScreenFlash = FLinearColor::Transparent; // вспышка экрана: красная на контрхите, белая на вмазке
+		bool bVhsOverlay = false;           // полный VHS-фильтр: плашка PLAY и дата в углу
 	};
 	const FHudModel& GetHud() const { return HudModel; }
 
@@ -104,6 +106,20 @@ private:
 	FString DescribePlayer(int32 Player) const;
 	uint32 DemoInput(int32 Player) const;
 	void TickDemo();
+
+	// --- визуал арен и эффекты ударов (FightStage.cpp) ---
+	void BuildScenery();
+	void ApplyMood();
+	void TickEffects(float DeltaSeconds);
+	void PlayHitFeedback(int32 Result, bool bHeavy);
+
+	int32 VhsSetting = 1;      // VHS-фильтр в бою: 0 — выкл, 1 — лёгкий, 2 — полный (раздел 10)
+	int32 MoodApplied = -1;
+	float HitFlashSeconds = 0.f;
+	float HitFlashPower = 0.f;
+	FLinearColor HitFlashColor = FLinearColor::White;
+	float ScreenFlashAlpha = 0.f;
+	FLinearColor ScreenFlashColor = FLinearColor::White;
 
 	// --- экраны: меню, настройки, выбор бойца, пауза, итоги (FightGameFlow.cpp) ---
 	enum class EScreen : uint8 { MainMenu, Settings, Select, Fight, Pause, Results };
@@ -222,6 +238,14 @@ private:
 	UPROPERTY(Transient) TArray<TObjectPtr<AActor>> WallActors;   // стены первой зоны
 	UPROPERTY(Transient) TArray<TObjectPtr<AActor>> WallActors2;  // стены второй зоны
 	UPROPERTY(Transient) TArray<TObjectPtr<AActor>> CrowdActors;  // зрители «Живого круга» — только оформление
+	UPROPERTY(Transient) TArray<TObjectPtr<AActor>> SceneryGarages;
+	UPROPERTY(Transient) TArray<TObjectPtr<AActor>> SceneryPlatform;
+	UPROPERTY(Transient) TArray<TObjectPtr<AActor>> SceneryYard;
+	UPROPERTY(Transient) TObjectPtr<class ADirectionalLight> SunActor;
+	UPROPERTY(Transient) TObjectPtr<class ASkyLight> SkyActor;
+	UPROPERTY(Transient) TObjectPtr<class AExponentialHeightFog> FogActor;
+	UPROPERTY(Transient) TObjectPtr<class APointLight> HitFlashLight;
+	UPROPERTY(Transient) TObjectPtr<class UMaterialInstanceDynamic> FloorMaterial;
 
 	TSharedPtr<SFightTrainingHud> Hud;
 };

@@ -124,6 +124,14 @@ void AFighterActor::SetupVisual(int32 PlayerIndex, const FLinearColor& InColor)
 		// Анимацией управляем сами: один клип, время ставится вручную, сам он не проигрывается.
 		Mannequin->SetAnimationMode(EAnimationMode::AnimationSingleNode);
 		Mannequin->SetVisibility(true);
+		// цвет игрока — в краске манекена (параметр «Paint Tint» его материала)
+		for (int32 Slot = 0; Slot < Mannequin->GetNumMaterials(); ++Slot)
+		{
+			if (UMaterialInstanceDynamic* Paint = Mannequin->CreateDynamicMaterialInstance(Slot))
+			{
+				Paint->SetVectorParameterValue(TEXT("Paint Tint"), BaseColor);
+			}
+		}
 		Body->SetVisibility(false);
 		Head->SetVisibility(false);
 		Nose->SetVisibility(false);

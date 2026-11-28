@@ -12,6 +12,7 @@ namespace
 	const TCHAR* kAiTitles[4] = { TEXT("—"), TEXT("лёгкий"), TEXT("средний"), TEXT("сложный") };
 	const TCHAR* kFilterTitles[5] = { TEXT("все приёмы"), TEXT("наказания (до i15)"), TEXT("лаунчеры"), TEXT("низ"), TEXT("броски") };
 	const int32 kResultsDelayFrames = 90;
+	const TCHAR* kVhsTitles[3] = { TEXT("выкл"), TEXT("лёгкий"), TEXT("полный") };
 
 	// Строка меню: курсор слева, значение справа в «‹ ›», если его можно менять.
 	FString MenuRow(bool bSelected, const FString& Label, const FString& Value = FString(), bool bAdjustable = false)
@@ -128,15 +129,16 @@ void AFightGameMode::TickScreens()
 		break;
 
 	case EScreen::Settings:
-		MoveCursor(5);
+		MoveCursor(6);
 		if (Step != 0)
 		{
 			if (Cursor == 0) RoundsSetting = Cycle(RoundsSetting - 1, 5) + 1;
 			if (Cursor == 1) TimeSetting = Cycle(TimeSetting, (int32)UE_ARRAY_COUNT(kTimeChoices));
 			if (Cursor == 2) AiLevelSetting = Cycle(AiLevelSetting - 1, 3) + 1;
 			if (Cursor == 3) HudScalePct = FMath::Clamp(HudScalePct + Step * 10, 80, 120);
+			if (Cursor == 4) VhsSetting = Cycle(VhsSetting, 3);
 		}
-		if (MenuPressed(M_Back) || (MenuPressed(M_Ok) && Cursor == 4)) { Screen = EScreen::MainMenu; Cursor = 3; }
+		if (MenuPressed(M_Back) || (MenuPressed(M_Ok) && Cursor == 5)) { Screen = EScreen::MainMenu; Cursor = 3; }
 		break;
 
 	case EScreen::Select:
@@ -281,8 +283,9 @@ void AFightGameMode::BuildOverlay()
 		Body += MenuRow(Cursor == 1, TEXT("Время раунда"), kTimeChoices[TimeSetting] > 0 ? FString::Printf(TEXT("%d с"), kTimeChoices[TimeSetting]) : FString(TEXT("без таймера")), true);
 		Body += MenuRow(Cursor == 2, TEXT("Сложность ИИ"), kAiTitles[AiLevelSetting], true);
 		Body += MenuRow(Cursor == 3, TEXT("Масштаб HUD"), FString::Printf(TEXT("%d%%"), HudScalePct), true);
+		Body += MenuRow(Cursor == 4, TEXT("VHS-фильтр в бою"), kVhsTitles[VhsSetting], true);
 		Body += TEXT("\n");
-		Body += MenuRow(Cursor == 4, TEXT("НАЗАД"));
+		Body += MenuRow(Cursor == 5, TEXT("НАЗАД"));
 		break;
 
 	case EScreen::Select:
@@ -376,6 +379,8 @@ void AFightGameMode::BuildHudModel()
 	HudModel.bDetail = bFight && !bVersus;   // в бою подробности не перекрывают бойцов
 	HudModel.bHelp = bFight && !bVersus;
 	HudModel.Scale = HudScalePct / 100.f;
+	HudModel.ScreenFlash = FLinearColor(ScreenFlashColor.R, ScreenFlashColor.G, ScreenFlashColor.B, ScreenFlashAlpha);
+	HudModel.bVhsOverlay = VhsSetting != 0 && (VhsSetting == 2 || Screen != EScreen::Fight);
 
 	BuildOverlay();
 }

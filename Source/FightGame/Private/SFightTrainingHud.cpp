@@ -119,10 +119,32 @@ void SFightTrainingHud::Construct(const FArguments& InArgs)
 			]
 		]
 
+		// ---------------- вспышка экрана: контрхит, вмазка, пролом ----------------
+		+ SOverlay::Slot()
+		[
+			SNew(SBorder)
+			.BorderImage(FCoreStyle::Get().GetBrush("WhiteBrush"))
+			.BorderBackgroundColor_Lambda([Mode]() { return FSlateColor(Read<FLinearColor>(Mode, FLinearColor::Transparent, [](const AFightGameMode::FHudModel& H) { return H.ScreenFlash; })); })
+		]
+
 		// ---------------- экраны поверх боя ----------------
 		+ SOverlay::Slot()
 		[
 			MakeOverlay()
+		]
+
+		// ---------------- полный VHS-фильтр: плашка PLAY и дата в углу ----------------
+		+ SOverlay::Slot().HAlign(HAlign_Left).VAlign(VAlign_Bottom).Padding(40.f, 0.f, 0.f, 46.f)
+		[
+			SNew(STextBlock).Font(FCoreStyle::GetDefaultFontStyle("Bold", 20)).ColorAndOpacity(FLinearColor(1.f, 1.f, 1.f, 0.85f)).ShadowOffset(FVector2D(2.f, 2.f))
+			.Text(FText::FromString(TEXT("PLAY ▶")))
+			.Visibility_Lambda([Mode]() { return Read<bool>(Mode, false, [](const AFightGameMode::FHudModel& H) { return H.bVhsOverlay; }) ? EVisibility::HitTestInvisible : EVisibility::Collapsed; })
+		]
+		+ SOverlay::Slot().HAlign(HAlign_Right).VAlign(VAlign_Bottom).Padding(0.f, 0.f, 40.f, 46.f)
+		[
+			SNew(STextBlock).Font(FCoreStyle::GetDefaultFontStyle("Bold", 20)).ColorAndOpacity(FLinearColor(1.f, 1.f, 1.f, 0.85f)).ShadowOffset(FVector2D(2.f, 2.f))
+			.Text(FText::FromString(TEXT("12.11.1995")))
+			.Visibility_Lambda([Mode]() { return Read<bool>(Mode, false, [](const AFightGameMode::FHudModel& H) { return H.bVhsOverlay; }) ? EVisibility::HitTestInvisible : EVisibility::Collapsed; })
 		]
 	];
 }

@@ -20,6 +20,47 @@ AFightCameraActor::AFightCameraActor()
 	Camera->bConstrainAspectRatio = false;
 }
 
+// Фильтр собран из штатных настроек постобработки: зерно, цветные каёмки по краям, виньетка, приглушённый цвет.
+// Дрожания строк здесь нет — для него нужен свой материал постобработки.
+void AFightCameraActor::SetVhsLevel(int32 Level)
+{
+	if (Level == VhsLevel) return;
+	VhsLevel = Level;
+
+	FPostProcessSettings& P = Camera->PostProcessSettings;
+	Camera->PostProcessBlendWeight = 1.f;
+
+	// экспозиция подстраивается под сумерки и туман, чтобы бойцы оставались читаемыми
+	P.bOverride_AutoExposureMethod = true;
+	P.AutoExposureMethod = AEM_Histogram;
+	P.bOverride_AutoExposureMinBrightness = true;
+	P.AutoExposureMinBrightness = 0.03f;
+	P.bOverride_AutoExposureMaxBrightness = true;
+	P.AutoExposureMaxBrightness = 8.f;
+	P.bOverride_AutoExposureBias = true;
+	P.AutoExposureBias = -0.4f;
+
+	static const float Grain[3] = { 0.f, 0.22f, 0.55f };
+	static const float Fringe[3] = { 0.f, 0.7f, 2.6f };
+	static const float Vignette[3] = { 0.25f, 0.5f, 0.75f };
+	static const float Saturation[3] = { 1.f, 0.9f, 0.78f };
+	static const float Contrast[3] = { 1.f, 1.06f, 1.14f };
+	const int32 L = FMath::Clamp(Level, 0, 2);
+
+	P.bOverride_FilmGrainIntensity = true;
+	P.FilmGrainIntensity = Grain[L];
+	P.bOverride_SceneFringeIntensity = true;
+	P.SceneFringeIntensity = Fringe[L];
+	P.bOverride_VignetteIntensity = true;
+	P.VignetteIntensity = Vignette[L];
+	P.bOverride_ColorSaturation = true;
+	P.ColorSaturation = FVector4(Saturation[L], Saturation[L], Saturation[L], 1.f);
+	P.bOverride_ColorContrast = true;
+	P.ColorContrast = FVector4(Contrast[L], Contrast[L], Contrast[L], 1.f);
+	P.bOverride_BloomIntensity = true;
+	P.BloomIntensity = (L == 0) ? 0.5f : 0.9f;
+}
+
 void AFightCameraActor::UpdateFromState(const Fc::MatchState& S, float DeltaSeconds, bool bSnap)
 {
 	// Камера только читает состояние. Сглаживание по времени здесь допустимо: это картинка, не логика боя.
@@ -52,5 +93,9 @@ void AFightCameraActor::UpdateFromState(const Fc::MatchState& S, float DeltaSeco
 	const FVector Side(-FMath::Sin(Rad), FMath::Cos(Rad), 0.f);
 	const FVector Location = Focus + Side * Distance + FVector(0, 0, kCameraHeight);
 	const FVector LookAt = Focus + FVector(0, 0, kLookHeight);
-	SetActorLocationAndRotation(Location, (LookAt - Location).Rotation());
+	// тряска: быстро затухающее дрожание по вертикали и вдоль взгляда вбок
+	ShakeTime += DeltaSeconds;
+	ShakeAmp = FMath::FInterpTo(ShakeAmp, 0.f, DeltaSeconds, 11.f);
+	const FVector Shake = (FVector(0, 0, 1) * FMath::Sin(ShakeTime * 71.f) + FVector(FMath::Cos(Rad), FMath::Sin(Rad), 0.f) * FMath::Sin(ShakeTime * 53.f)) * ShakeAmp;
+	SetActorLocationAndRotation(Location + Shake, (LookAt - Location).Rotation());
 }

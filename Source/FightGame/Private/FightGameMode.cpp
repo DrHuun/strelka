@@ -234,6 +234,8 @@ void AFightGameMode::BeginPlay()
 	if (GEngine) GEngine->SetMaxFPS(60.f); // рендер не обязан быть 60, но так шаг симуляции ложится кадр в кадр
 
 	SpawnStage();
+	BuildScenery();
+	ApplyMood();
 	SetupPlayers();
 
 	FActorSpawnParameters Params;
@@ -319,7 +321,10 @@ void AFightGameMode::SpawnStage()
 	};
 
 	// пол: плоскость 40 x 40 м
-	SpawnBlock(Plane, FVector::ZeroVector, FRotator::ZeroRotator, FVector(40.f, 40.f, 1.f), FLinearColor(0.16f, 0.16f, 0.18f));
+	if (AStaticMeshActor* Floor = Cast<AStaticMeshActor>(SpawnBlock(Plane, FVector::ZeroVector, FRotator::ZeroRotator, FVector(160.f, 160.f, 1.f), FLinearColor(0.16f, 0.16f, 0.18f))))
+	{
+		FloorMaterial = Cast<UMaterialInstanceDynamic>(Floor->GetStaticMeshComponent()->GetMaterial(0)); // цвет пола меняется с ареной
+	}
 
 	// Стены — картинка по схеме арены из симуляции. Низкий бортик, чтобы не закрывать бойцов от камеры;
 	// полную высоту стены показывает отладочная отрисовка.
@@ -365,6 +370,7 @@ void AFightGameMode::SpawnStage()
 	if (ADirectionalLight* Sun = World->SpawnActor<ADirectionalLight>(FVector(0, 0, 1000), FRotator(-50.f, 35.f, 0.f)))
 	{
 		Sun->GetLightComponent()->SetMobility(EComponentMobility::Movable);
+		SunActor = Sun;
 	}
 	World->SpawnActor<ASkyAtmosphere>(FVector::ZeroVector, FRotator::ZeroRotator);
 	if (ASkyLight* Sky = World->SpawnActor<ASkyLight>(FVector(0, 0, 500), FRotator::ZeroRotator))
@@ -372,6 +378,7 @@ void AFightGameMode::SpawnStage()
 		USkyLightComponent* SkyComp = Sky->GetLightComponent();
 		SkyComp->SetMobility(EComponentMobility::Movable);
 		SkyComp->SetRealTimeCapture(true);
+		SkyActor = Sky;
 	}
 }
 
@@ -599,6 +606,7 @@ void AFightGameMode::Tick(float DeltaSeconds)
 	}
 
 	UpdateActors(DeltaSeconds, false);
+	TickEffects(DeltaSeconds);
 	DrawDebug();
 	RefreshHudText();
 	BuildHudModel();
@@ -787,6 +795,7 @@ void AFightGameMode::ObserveFrameData()
 		SparkLocation = AFighterActor::ToWorld(State.EventX, State.EventY, State.EventZ);
 		SparkResult = State.EventResult;
 		SparkFrames = 10;
+		PlayHitFeedback(State.EventResult, State.Hitstop >= Fc::kHeavyHitstop);
 
 		if (State.EventResult == Fc::Hr_WallSplat || State.EventResult == Fc::Hr_CrowdBounce || State.EventResult == Fc::Hr_ArenaBreak)
 		{
@@ -868,12 +877,13 @@ void AFightGameMode::DrawDebug()
 	const UWorld* World = GetWorld();
 
 	const Fc::ArenaDef& Active = (ArenaKind == 0 && State.Zone == 1) ? Arena2 : Arena;
-	if (Active.Radius > 0)
+	const bool bDebugLines = bShowHitboxes; // схема арены и «конечности» — инструмент тренировки
+	if (bDebugLines && Active.Radius > 0)
 	{
 		// открытая арена: граница без стены
 		DrawDebugCircle(World, FVector(0, 0, 1), Active.Radius * 0.1f, 96, FColor(90, 90, 90), false, -1.f, 0, 3.f, FVector(1, 0, 0), FVector(0, 1, 0), false);
 	}
-	if (Active.CrowdRadius > 0)
+	if (bDebugLines && Active.CrowdRadius > 0)
 	{
 		// «Живой круг»: граница толпы; зелёная, когда толпа за кого-то из бойцов
 		const bool bFavor = State.Respect[0] >= Fc::kRespectMax || State.Respect[1] >= Fc::kRespectMax;
@@ -881,7 +891,7 @@ void AFightGameMode::DrawDebug()
 	}
 
 	// стены арены из схемы симуляции: линия на высоте бортика и на высоте головы; разрушаемая — жёлтая
-	for (int32 W = 0; W < Active.NumWalls; ++W)
+	for (int32 W = 0; bDebugLines && W < Active.NumWalls; ++W)
 	{
 		const Fc::WallDef& Wall = Active.Walls[W];
 		for (int32 Z : { 300, 2000 })
@@ -913,7 +923,9 @@ void AFightGameMode::DrawDebug()
 					else if (F.MoveFrame > LastActive && M.Recovery > 0) T = 1.f - (float)(F.MoveFrame - LastActive) / (float)M.Recovery;
 					const FVector A = AFighterActor::ToWorld(Full.A.X, Full.A.Y, Full.A.Z);
 					const FVector B = AFighterActor::ToWorld(Full.B.X, Full.B.Y, Full.B.Z);
-					DrawDebugLine(World, A, FMath::Lerp(A, B, FMath::Clamp(T, 0.f, 1.f)), LimbColor, false, -1.f, 0, 7.f);
+					// у манекена конечности свои; линия нужна заглушке и как подсказка дальности в тренировке
+					const bool bHasBody = Fighters[I] && Fighters[I]->HasMannequin();
+					if (!bHasBody || bShowHitboxes) DrawDebugLine(World, A, FMath::Lerp(A, B, FMath::Clamp(T, 0.f, 1.f)), LimbColor, false, -1.f, 0, bHasBody ? 2.f : 7.f);
 				}
 
 				// хитбокс: красный на активных кадрах
@@ -944,7 +956,7 @@ void AFightGameMode::DrawDebug()
 	}
 
 	// искра попадания
-	if (SparkFrames > 0)
+	if (SparkFrames > 0 && bShowHitboxes)
 	{
 		const FColor Color = (SparkResult == Fc::Hr_Block) ? FColor(140, 200, 255) : (SparkResult == Fc::Hr_Counter ? FColor::Red : FColor::Orange);
 		DrawDebugSphere(World, SparkLocation, 6.f + 2.f * (10 - SparkFrames), 10, Color, false, -1.f, 0, 2.f);
