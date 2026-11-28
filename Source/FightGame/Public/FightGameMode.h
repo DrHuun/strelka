@@ -85,7 +85,8 @@ private:
 
 	// --- симуляция ---
 	Fc::MatchState State;
-	Fc::ArenaDef Arena;
+	Fc::ArenaDef Arena;        // первая зона выбранной арены
+	Fc::ArenaDef Arena2;       // вторая зона закрытой арены — после разрушения стены
 	FFightRoster Roster;
 	int32 FighterChoice[2] = { 0, 0 };
 	double Accumulator = 0.0;
@@ -95,7 +96,7 @@ private:
 	// --- настройки боя (ТЗ, разделы 5 и 8) ---
 	int32 RoundsSetting = 3;   // 1–5 раундов; побед для матча = раундов / 2 + 1
 	int32 TimeSetting = 2;     // индекс в списке: 30 / 45 / 60 / 99 секунд / без таймера
-	int32 ArenaKind = 0;       // 0 — закрытая со стенами, 1 — открытая
+	int32 ArenaKind = 0;       // 0 — закрытая с разрушаемой стеной, 1 — открытая, 2 — «Живой круг»
 	int32 OpponentAI = 0;      // 0 — человек, 1–3 — ИИ лёгкий / средний / сложный
 	FFightAI AI[2];
 	bool bBot = false;         // -FightBot: бойцами управляет ИИ (проверка без человека)
@@ -154,7 +155,9 @@ private:
 	UPROPERTY(Transient) TObjectPtr<AFighterActor> Fighters[2];
 	UPROPERTY(Transient) TObjectPtr<AFightCameraActor> FightCamera;
 	UPROPERTY(Transient) TObjectPtr<AFightPlayerController> Controllers[2];
-	UPROPERTY(Transient) TArray<TObjectPtr<AActor>> WallActors;
+	UPROPERTY(Transient) TArray<TObjectPtr<AActor>> WallActors;   // стены первой зоны
+	UPROPERTY(Transient) TArray<TObjectPtr<AActor>> WallActors2;  // стены второй зоны
+	UPROPERTY(Transient) TArray<TObjectPtr<AActor>> CrowdActors;  // зрители «Живого круга» — только оформление
 
 	TSharedPtr<SFightTrainingHud> Hud;
 };

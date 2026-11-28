@@ -87,7 +87,10 @@ bool FStrelkaDeterminismTest::RunTest(const FString& Parameters)
 	for (int32 M = 0; M < NumTapes; ++M)
 	{
 		// пары бойцов чередуются: Саня–Саня, Саня–Тамара, Тамара–Саня, Тамара–Тамара...
-		const Fc::MatchData Data = World.Data(M % NumFighters, (M / NumFighters) % NumFighters, true);
+		// ...и арены тоже: закрытая с разрушаемой стеной и второй зоной, «Живой круг», обычная закрытая
+		const int32 P1 = M % NumFighters, P2 = (M / NumFighters) % NumFighters;
+		const Fc::MatchData Data = (M % 3 == 0) ? World.DataIn(P1, P2, World.BoxBreak, &World.Zone2)
+			: (M % 3 == 1 ? World.DataIn(P1, P2, World.Crowd) : World.Data(P1, P2, true));
 		const FInputTape Tape = MakeTape(0xC0FFEE00u + (uint32)M * 7919u, FramesPerTape);
 		TArray<uint64> A, B, C;
 		FRunStats StatsA, StatsB, StatsC;

@@ -10,14 +10,31 @@ namespace FightTest
 	struct FWorld
 	{
 		FFightRoster Roster;
-		Fc::ArenaDef Open;   // открытая арена, стен нет
-		Fc::ArenaDef Box;    // закрытая 8 x 8 м
+		Fc::ArenaDef Open;      // открытая арена, стен нет
+		Fc::ArenaDef Box;       // закрытая 8 x 8 м
+		Fc::ArenaDef BoxBreak;  // такая же, но правая стена разрушаемая
+		Fc::ArenaDef Zone2;     // вторая зона после разрушения, 12 x 12 м
+		Fc::ArenaDef Crowd;     // «Живой круг» радиусом 4 м
 
 		bool Load(TArray<FString>& Errors)
 		{
 			Fc::MakeOpenArena(Open, 8000);
 			Fc::MakeBoxArena(Box, 4000);
+			Fc::MakeBoxArena(BoxBreak, 4000);
+			BoxBreak.Walls[1].Breakable = 1;
+			Fc::MakeBoxArena(Zone2, 6000);
+			Fc::MakeCrowdArena(Crowd, 4000);
 			return Roster.Load(Errors);
+		}
+
+		Fc::MatchData DataIn(int32 P1, int32 P2, const Fc::ArenaDef& Arena, const Fc::ArenaDef* SecondZone = nullptr) const
+		{
+			Fc::MatchData D;
+			D.Moves[0] = &Roster.Fighters[P1].Set;
+			D.Moves[1] = &Roster.Fighters[P2].Set;
+			D.Arena = &Arena;
+			D.Zone2 = SecondZone;
+			return D;
 		}
 
 		Fc::MatchData Data(int32 P1, int32 P2, bool bWalls = false) const
@@ -26,6 +43,7 @@ namespace FightTest
 			D.Moves[0] = &Roster.Fighters[P1].Set;
 			D.Moves[1] = &Roster.Fighters[P2].Set;
 			D.Arena = bWalls ? &Box : &Open;
+			D.Zone2 = nullptr;
 			return D;
 		}
 	};

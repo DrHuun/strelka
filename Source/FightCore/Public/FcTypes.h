@@ -76,6 +76,19 @@ namespace Fc
 	constexpr int32_t kSpinFrames = 50;       // «Подкрут»: сколько соперник крутится на ногах
 	constexpr int32_t kWallSplatFrames = 36;   // «Вмазка»: сколько висит на стене
 	constexpr int32_t kWallSplatHitstop = 12;
+
+	// ---------- Живой круг и разрушаемые арены (ТЗ, раздел 6) ----------
+	constexpr int32_t kCrowdStunFrames = 30;     // оглушение после того, как толпа вытолкнула обратно
+	constexpr int32_t kCrowdFavorBonus = 4;      // +4 кадра, если толпа за атакующего
+	constexpr int32_t kCrowdBounceFrames = 10;   // отскок к центру
+	constexpr int32_t kCrowdBounceSpeed = 45;
+	constexpr int32_t kRespectMax = 100;         // шкала «Уважение толпы»
+	constexpr int32_t kRespectCounterHit = 15;
+	constexpr int32_t kRespectWall = 15;         // вмазка, толпа, пролом стены
+	constexpr int32_t kRespectThrowBreak = 20;
+	constexpr int32_t kRespectDovod = 30;
+	constexpr int32_t kHeavyHitstop = 10;        // «тяжёлый» удар — с хитстопом от 10 кадров (таблица раздела 5)
+	constexpr int32_t kArenaBreakFreeze = 90;    // вставка при разрушении: симуляция стоит 1,5 с
 	constexpr int32_t kDownMinFrames = 20;     // раньше с пола не встать
 	constexpr int32_t kDownMaxFrames = 60;     // дольше лежать нельзя
 	constexpr int32_t kGetUpFrames = 20;
@@ -122,12 +135,13 @@ namespace Fc
 		St_Spin,       // «Подкрут»: закручен, комбо продолжается
 		St_WallSplat,  // «Вмазка»: прибит к стене
 		St_Run,        // бег
-		St_Sidewalk    // сайдвок
+		St_Sidewalk,   // сайдвок
+		St_CrowdBounce // «Живой круг»: толпа вытолкнула обратно, боец оглушён на ногах
 	};
 
 	enum ELevel : int32_t { Lv_High, Lv_Mid, Lv_Low, Lv_Throw };
 	enum EEffect : int32_t { Fx_Stun, Fx_Launch, Fx_Knockdown };
-	enum EHitResult : int32_t { Hr_None, Hr_Block, Hr_Hit, Hr_Counter, Hr_Throw, Hr_ThrowBreak, Hr_WallSplat, Hr_Parry, Hr_Armor };
+	enum EHitResult : int32_t { Hr_None, Hr_Block, Hr_Hit, Hr_Counter, Hr_Throw, Hr_ThrowBreak, Hr_WallSplat, Hr_Parry, Hr_Armor, Hr_CrowdBounce, Hr_ArenaBreak };
 	// Особая роль приёма.
 	enum ESpecial : int32_t
 	{

@@ -89,6 +89,8 @@ namespace Fc
 		S.EventZ = D.Z + Z;
 	}
 
+	static inline void AddRespect(MatchState& S, int32_t Player, int32_t Amount);
+
 	static inline void MoveAlongFacing(Fighter& F, int32_t Mm)
 	{
 		F.X += (int32_t)((int64_t)F.FaceX * Mm / kUnit);
@@ -520,6 +522,7 @@ namespace Fc
 		case St_HitStun:
 		case St_BlockStun:
 		case St_Recover:
+		case St_CrowdBounce:
 			if (F.Stun <= 0)
 			{
 				// После блока сидя боец всё ещё в приседе: отпустил низ — доступны удары при вставании (WS).
@@ -658,6 +661,7 @@ namespace Fc
 					ApplyPush(Thrower, Victim, 300);
 					Thrower.LastHitResult = Hr_ThrowBreak;
 					Thrower.LastHitFrame = S.Frame;
+					AddRespect(S, V, kRespectThrowBreak); // вырыв — зрелище
 					RecordEvent(S, 1 - V, Hr_ThrowBreak, 0, 1100);
 					continue;
 				}
@@ -783,8 +787,22 @@ namespace Fc
 	}
 
 	// Не выпускает бойца за стены и границу арены. true — упёрся в СТЕНУ (круглая граница стеной не считается).
-	static bool ResolveArena(const ArenaDef& Arena, Fighter& F)
+	static inline const ArenaDef& ActiveArena(const MatchState& S, const MatchData& Data)
 	{
+		return (S.Zone == 1 && Data.Zone2) ? *Data.Zone2 : *Data.Arena;
+	}
+
+	static inline void AddRespect(MatchState& S, int32_t Player, int32_t Amount)
+	{
+		S.Respect[Player] += Amount;
+		if (S.Respect[Player] > kRespectMax) S.Respect[Player] = kRespectMax;
+	}
+
+	// Не выпускает бойца из арены. OutWall — в какую стену упёрся (-1 — ни в какую), bOutCrowd — упёрся в толпу.
+	static bool ResolveArena(const ArenaDef& Arena, Fighter& F, int32_t& OutWall, bool& bOutCrowd)
+	{
+		OutWall = -1;
+		bOutCrowd = false;
 		bool bTouchedWall = false;
 		for (int32_t W = 0; W < Arena.NumWalls; ++W)
 		{
@@ -804,6 +822,19 @@ namespace Fc
 			F.X += (int32_t)((int64_t)Nx * Fix / kUnit);
 			F.Y += (int32_t)((int64_t)Ny * Fix / kUnit);
 			bTouchedWall = true;
+			OutWall = W;
+		}
+
+		if (Arena.CrowdRadius > 0)
+		{
+			const int64_t D2 = (int64_t)F.X * F.X + (int64_t)F.Y * F.Y;
+			if (D2 > (int64_t)Arena.CrowdRadius * Arena.CrowdRadius)
+			{
+				const int64_t D = ISqrt(D2);
+				F.X = (int32_t)((int64_t)F.X * Arena.CrowdRadius / D);
+				F.Y = (int32_t)((int64_t)F.Y * Arena.CrowdRadius / D);
+				bOutCrowd = true;
+			}
 		}
 
 		if (Arena.Radius > 0)
@@ -827,8 +858,11 @@ namespace Fc
 			Fighter& F = S.F[I];
 			// «летит» от удара: оглушён, в воздухе, закручен или только что сбит с ног
 			const bool bFlying = F.PushFrames > 0 && (F.State == St_HitStun || F.State == St_Air || F.State == St_Spin || F.State == St_Down);
+			const ArenaDef& Arena = ActiveArena(S, Data);
 			const int32_t BeforeX = F.X, BeforeY = F.Y;
-			const bool bTouched = ResolveArena(*Data.Arena, F);
+			int32_t Wall = -1, OtherWall = -1;
+			bool bCrowd = false, bOtherCrowd = false;
+			const bool bTouched = ResolveArena(Arena, F, Wall, bCrowd);
 
 			// Соперника отталкивает ударом, а за спиной стена: на сколько стена его не пустила,
 			// на столько назад отъезжает атакующий — иначе у стены давление не кончалось бы.
@@ -837,10 +871,55 @@ namespace Fc
 				Fighter& O = S.F[1 - I];
 				O.X += F.X - BeforeX;
 				O.Y += F.Y - BeforeY;
-				ResolveArena(*Data.Arena, O);
+				ResolveArena(Arena, O, OtherWall, bOtherCrowd);
 			}
 
-			if (!bTouched || !bFlying || !F.SplatArmed || F.WallUsed) continue;
+			if (!bFlying || !F.SplatArmed || F.WallUsed) continue;
+
+			if (bCrowd)
+			{
+				// «Живой круг»: зрители выталкивают бойца обратно к центру. Он оглушён на ногах,
+				// комбо можно продолжить, но урон режется сильнее, чем у стены. Если толпа за атакующего — +4 кадра.
+				const int32_t Attacker = 1 - I;
+				F.State = St_CrowdBounce;
+				F.StateFrame = 0;
+				F.Stun = kCrowdStunFrames + (S.Respect[Attacker] >= kRespectMax ? kCrowdFavorBonus : 0);
+				F.Z = 0;
+				F.VelZ = 0;
+				F.Gravity = kGravity;
+				F.Crouching = 0;
+				F.SplatArmed = 0;
+				F.WallUsed = 1;
+				int32_t Nx = 0, Ny = 0;
+				Normalize2(-F.X, -F.Y, Nx, Ny);
+				F.PushVX = (int32_t)((int64_t)Nx * kCrowdBounceSpeed / kUnit);
+				F.PushVY = (int32_t)((int64_t)Ny * kCrowdBounceSpeed / kUnit);
+				F.PushFrames = kCrowdBounceFrames;
+				AddRespect(S, Attacker, kRespectWall);
+				if (S.Hitstop < kWallSplatHitstop) S.Hitstop = kWallSplatHitstop;
+				RecordEvent(S, Attacker, Hr_CrowdBounce, 0, 1100);
+				continue;
+			}
+
+			if (!bTouched) continue;
+
+			if (Wall >= 0 && Arena.Walls[Wall].Breakable && S.Zone == 0 && Data.Zone2
+				&& (F.SplatArmed == 2 || S.F[1 - I].KurazhFrames > 0))
+			{
+				// Разрушение: только тяжёлым ударом или в Кураже. Бой переходит во вторую зону,
+				// симуляция стоит на время вставки — оглушение соперника (оплаченное преимущество) не тратится.
+				Fighter& O = S.F[1 - I];
+				const int32_t MidX = (F.X + O.X) / 2, MidY = (F.Y + O.Y) / 2;
+				F.X -= MidX; F.Y -= MidY;
+				O.X -= MidX; O.Y -= MidY;
+				F.SplatArmed = 0;
+				F.WallUsed = 1;
+				S.Zone = 1;
+				S.Freeze = kArenaBreakFreeze;
+				AddRespect(S, 1 - I, kRespectWall);
+				RecordEvent(S, 1 - I, Hr_ArenaBreak, 0, 1100);
+				continue;
+			}
 
 			// «Вмазка»: соперника отбросило в стену ударом с этой меткой — он прилипает, один раз за комбо.
 			F.State = St_WallSplat;
@@ -853,6 +932,7 @@ namespace Fc
 			F.PushFrames = 0;
 			F.SplatArmed = 0;
 			F.WallUsed = 1;
+			AddRespect(S, 1 - I, kRespectWall);
 			if (S.Hitstop < kWallSplatHitstop) S.Hitstop = kWallSplatHitstop;
 			RecordEvent(S, 1 - I, Hr_WallSplat, 0, 1100);
 		}
@@ -988,15 +1068,17 @@ namespace Fc
 			const bool bCounter = (Result == Hr_Counter);
 			const bool bAir = (D.State == St_Air || D.State == St_Spin);
 			const bool bWall = (D.State == St_WallSplat);
+			const bool bCrowd = (D.State == St_CrowdBounce);
 			const bool bGround = (D.State == St_Down);
 
 			Damage = BonusDamage(A, M.Damage);
 			if (bCounter) Damage = Damage * (100 + kCounterHitBonusPct) / 100;
-			if (bAir || bWall)
+			if (bAir || bWall || bCrowd)
 			{
-				// джаггл и комбо у стены: каждый следующий удар слабее
+				// джаггл и комбо у стены: каждый следующий удар слабее; после толпы — ещё на ступень слабее
 				static const int32_t Scale[6] = { 100, 70, 60, 50, 40, 30 };
-				Damage = Damage * Scale[D.ComboHits < 5 ? D.ComboHits : 5] / 100;
+				const int32_t Step = D.ComboHits + (bCrowd ? 1 : 0);
+				Damage = Damage * Scale[Step < 5 ? Step : 5] / 100;
 			}
 			if (bGround) Damage = Damage * kGroundDamagePct / 100; // добивание лежачего
 			Damage = Damage * Data.Moves[1 - Attacker]->DamageTakenPct / 100;
@@ -1054,10 +1136,14 @@ namespace Fc
 					D.Stun = bCounter ? M.CHStun : M.HitStun;
 				}
 				ApplyPush(D, A, M.PushHit);
-				D.SplatArmed = M.WallSplat;
+				D.SplatArmed = M.WallSplat ? (M.Hitstop >= kHeavyHitstop ? 2 : 1) : 0;
 			}
 
 			if (bCounter) Stop += kCounterHitStopBonus;
+
+			// «Уважение толпы» растёт от зрелищного
+			if (bCounter) AddRespect(S, Attacker, kRespectCounterHit);
+			if (M.Special == Sp_Dovod) AddRespect(S, Attacker, kRespectDovod);
 
 			// «заводила»: попадание включает Кураж (бонус начнёт действовать со следующего удара)
 			if (M.Special == Sp_KurazhStarter && !A.KurazhUsed)
@@ -1172,11 +1258,16 @@ namespace Fc
 		// Вне боя (пауза между раундами, конец матча) бойцы ввод не получают.
 		const bool bFight = (S.Phase == Ph_Fight);
 		const uint32_t Rel[2] = { bFight ? ToRelative(Raw0, 0) : 0u, bFight ? ToRelative(Raw1, 1) : 0u };
-		const bool bFrozen = S.Hitstop > 0;
+		const bool bFrozen = S.Hitstop > 0 || S.Freeze > 0;
 		UpdateInputBuffer(S.F[0], Rel[0], bFrozen);
 		UpdateInputBuffer(S.F[1], Rel[1], bFrozen);
 
 		if (S.Phase == Ph_MatchOver) return;
+		if (S.Freeze > 0)
+		{
+			S.Freeze--; // вставка разрушения: стоит всё, включая таймер раунда
+			return;
+		}
 		if (S.Phase == Ph_RoundEnd)
 		{
 			TickRoundEnd(S);

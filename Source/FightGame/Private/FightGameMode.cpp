@@ -32,6 +32,7 @@ namespace
 	const int32 kMaxStepsPerTick = 4;
 	const int32 kMatchOverFrames = 300;      // сколько висит итог матча перед новым
 	const int32 kArenaHalfMm = 8000;         // закрытая арена 16 x 16 м (ТЗ: 16–24 м)
+	const int32 kArena2HalfMm = 11000;       // вторая зона после разрушения: 22 x 22 м
 	const int32 kWallResetOffsetMm = 6450;   // «сброс к стене»: игрок 2 в 25 см от правой стены
 	const int32 kTimeOptions[] = { 30, 45, 60, 99, 0 }; // секунд на раунд; 0 — без таймера
 
@@ -49,6 +50,7 @@ namespace
 		{
 		case Fc::St_Run:       return TEXT("бег");
 		case Fc::St_Sidewalk:  return TEXT("сайдвок");
+		case Fc::St_CrowdBounce: return TEXT("вытолкнут толпой");
 		case Fc::St_Idle:      return TEXT("стоит");
 		case Fc::St_Crouch:    return TEXT("сидит");
 		case Fc::St_Dash:      return TEXT("рывок");
@@ -112,6 +114,7 @@ AFightGameMode::AFightGameMode()
 	HUDClass = nullptr;
 	FMemory::Memzero(State);
 	Fc::MakeBoxArena(Arena, kArenaHalfMm);
+	Fc::MakeBoxArena(Arena2, kArena2HalfMm);
 }
 
 int32 AFightGameMode::RuleSeconds() const { return bVersus ? kTimeOptions[TimeSetting] : 0; }
@@ -120,12 +123,14 @@ int32 AFightGameMode::RuleWins() const { return bVersus ? RoundsSetting / 2 + 1 
 // Схема арены для симуляции и её видимые стены.
 void AFightGameMode::ApplyArena()
 {
-	if (ArenaKind == 0) Fc::MakeBoxArena(Arena, kArenaHalfMm);
-	else Fc::MakeOpenArena(Arena, kArenaHalfMm);
-	for (AActor* Wall : WallActors)
+	Fc::MakeBoxArena(Arena2, kArena2HalfMm);
+	if (ArenaKind == 0)
 	{
-		if (Wall) Wall->SetActorHiddenInGame(ArenaKind != 0);
+		Fc::MakeBoxArena(Arena, kArenaHalfMm);
+		Arena.Walls[1].Breakable = 1; // правая стена — разрушаемый элемент (ТЗ: 1–2 на арену)
 	}
+	else if (ArenaKind == 1) Fc::MakeOpenArena(Arena, kArenaHalfMm);
+	else Fc::MakeCrowdArena(Arena, kArenaHalfMm);
 }
 
 // Хэш данных приёмов: по сети матч начнётся только при одинаковых данных у обоих игроков.
@@ -149,6 +154,7 @@ Fc::MatchData AFightGameMode::MakeData() const
 	Data.Moves[0] = &Lib(0).Set;
 	Data.Moves[1] = &Lib(1).Set;
 	Data.Arena = &Arena;
+	Data.Zone2 = (ArenaKind == 0) ? &Arena2 : nullptr;
 	return Data;
 }
 
@@ -176,6 +182,8 @@ void AFightGameMode::BeginPlay()
 	if (bDemo && Roster.Fighters.Num() > 1) FighterChoice[1] = 1;
 	bNet = FParse::Param(FCommandLine::Get(), TEXT("FightNet")); // сразу включить имитатор сети с откатом
 	bBot = FParse::Param(FCommandLine::Get(), TEXT("FightBot"));
+	FParse::Value(FCommandLine::Get(), TEXT("Arena="), ArenaKind); // 0 / 1 / 2
+	ArenaKind = FMath::Clamp(ArenaKind, 0, 2);
 	StartSeconds = FPlatformTime::Seconds();
 	float QuitAfter = 0.f;
 	if (FParse::Value(FCommandLine::Get(), TEXT("FightQuitAfter="), QuitAfter)) QuitAtSeconds = StartSeconds + QuitAfter;
@@ -288,15 +296,42 @@ void AFightGameMode::SpawnStage()
 
 	// Стены — картинка по схеме арены из симуляции. Низкий бортик, чтобы не закрывать бойцов от камеры;
 	// полную высоту стены показывает отладочная отрисовка.
-	for (int32 W = 0; W < Arena.NumWalls; ++W)
+	Fc::ArenaDef Zone1, Zone2;
+	Fc::MakeBoxArena(Zone1, kArenaHalfMm);
+	Zone1.Walls[1].Breakable = 1;
+	Fc::MakeBoxArena(Zone2, kArena2HalfMm);
+	auto SpawnWalls = [&](const Fc::ArenaDef& Def, TArray<TObjectPtr<AActor>>& Out)
 	{
-		const Fc::WallDef& Wall = Arena.Walls[W];
-		const FVector A = AFighterActor::ToWorld(Wall.Ax, Wall.Ay, 0);
-		const FVector B = AFighterActor::ToWorld(Wall.Bx, Wall.By, 0);
-		const FVector Dir = B - A;
-		const FVector Outward(Dir.Y, -Dir.X, 0.f); // арена слева от A->B, значит наружу — вправо
-		const FVector Center = (A + B) * 0.5f + Outward.GetSafeNormal() * 10.f + FVector(0, 0, 15.f);
-		WallActors.Add(SpawnBlock(Cube, Center, Dir.Rotation(), FVector(Dir.Size() / 100.f + 0.2f, 0.2f, 0.3f), FLinearColor(0.45f, 0.2f, 0.12f)));
+		for (int32 W = 0; W < Def.NumWalls; ++W)
+		{
+			const Fc::WallDef& Wall = Def.Walls[W];
+			const FVector A = AFighterActor::ToWorld(Wall.Ax, Wall.Ay, 0);
+			const FVector B = AFighterActor::ToWorld(Wall.Bx, Wall.By, 0);
+			const FVector Dir = B - A;
+			const FVector Outward(Dir.Y, -Dir.X, 0.f); // арена слева от A->B, значит наружу — вправо
+			const FVector Center = (A + B) * 0.5f + Outward.GetSafeNormal() * 10.f + FVector(0, 0, 15.f);
+			// разрушаемая стена — жёлтая
+			const FLinearColor Color = Wall.Breakable ? FLinearColor(0.9f, 0.7f, 0.05f) : FLinearColor(0.45f, 0.2f, 0.12f);
+			Out.Add(SpawnBlock(Cube, Center, Dir.Rotation(), FVector(Dir.Size() / 100.f + 0.2f, 0.2f, 0.3f), Color));
+		}
+	};
+	SpawnWalls(Zone1, WallActors);
+	SpawnWalls(Zone2, WallActors2);
+
+	// «Живой круг»: зрители стоят за границей. В симуляции толпа — только радиус и число шкалы;
+	// эти фигурки на бой не влияют.
+	UStaticMesh* Cylinder = LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Cylinder.Cylinder"));
+	static const FLinearColor Jackets[5] = {
+		FLinearColor(0.25f, 0.05f, 0.05f), FLinearColor(0.05f, 0.12f, 0.3f), FLinearColor(0.1f, 0.25f, 0.1f),
+		FLinearColor(0.3f, 0.25f, 0.05f), FLinearColor(0.12f, 0.12f, 0.14f) };
+	const int32 NumSpectators = 44;
+	for (int32 I = 0; I < NumSpectators; ++I)
+	{
+		const float Angle = 2.f * PI * I / NumSpectators;
+		const float Radius = kArenaHalfMm * 0.1f + 55.f + ((I % 3) * 25.f); // два-три ряда
+		const float Height = 1.6f + (I % 4) * 0.07f;
+		CrowdActors.Add(SpawnBlock(Cylinder, FVector(FMath::Cos(Angle) * Radius, FMath::Sin(Angle) * Radius, Height * 50.f),
+			FRotator::ZeroRotator, FVector(0.5f, 0.5f, Height), Jackets[I % 5]));
 	}
 
 	// свет: солнце + небо, без запекания
@@ -343,7 +378,8 @@ void AFightGameMode::ResetMatch(bool bAtWall)
 {
 	// Тренировка: без таймера, раунды бесконечные. Бой: 60 секунд, до 2 побед (раздел 5 ТЗ).
 	ApplyArena();
-	Fc::InitMatch(State, Fc::kStartDistance, RuleSeconds(), RuleWins(), bAtWall ? kWallResetOffsetMm : 0);
+	// «сброс к стене»: у закрытой арены — к разрушаемой стене, у «Живого круга» — к толпе
+	Fc::InitMatch(State, Fc::kStartDistance, RuleSeconds(), RuleWins(), bAtWall ? (ArenaKind == 2 ? kWallResetOffsetMm + 400 : kWallResetOffsetMm) : 0);
 	AI[0].Reset(0xA11CE000u + (uint32)State.Frame, bBot ? 3 : 2);
 	AI[1].Reset(0xB0B00000u + (uint32)FighterChoice[1], bBot ? 3 : FMath::Max(OpponentAI, 1));
 	if (bNet)
@@ -533,7 +569,7 @@ void AFightGameMode::HandleTrainingKeys()
 	bool bRulesChanged = false;
 	if (Key(EKeys::Z)) { RoundsSetting = RoundsSetting % 5 + 1; bRulesChanged = true; }
 	if (Key(EKeys::X)) { TimeSetting = (TimeSetting + 1) % (int32)UE_ARRAY_COUNT(kTimeOptions); bRulesChanged = true; }
-	if (Key(EKeys::C)) { ArenaKind = 1 - ArenaKind; bRulesChanged = true; }
+	if (Key(EKeys::C)) { ArenaKind = (ArenaKind + 1) % 3; bRulesChanged = true; }
 	if (Key(EKeys::V)) { OpponentAI = (OpponentAI + 1) % 4; bRulesChanged = true; }
 	if (bRulesChanged) ResetMatch(false);
 	if (Key(EKeys::Two) || Pad(EKeys::Gamepad_Special_Right)) ResetMatch(false);
@@ -684,10 +720,11 @@ void AFightGameMode::ObserveFrameData()
 		SparkResult = State.EventResult;
 		SparkFrames = 10;
 
-		if (State.EventResult == Fc::Hr_WallSplat)
+		if (State.EventResult == Fc::Hr_WallSplat || State.EventResult == Fc::Hr_CrowdBounce || State.EventResult == Fc::Hr_ArenaBreak)
 		{
-			FlashText = TEXT("ВМАЗКА!");
-			FlashFrames = 45;
+			FlashText = (State.EventResult == Fc::Hr_WallSplat) ? TEXT("ВМАЗКА!")
+				: (State.EventResult == Fc::Hr_CrowdBounce ? TEXT("В ТОЛПУ!") : TEXT("СТЕНА ПРОЛОМЛЕНА!"));
+			FlashFrames = (State.EventResult == Fc::Hr_ArenaBreak) ? Fc::kArenaBreakFreeze : 45;
 		}
 		else
 		{
@@ -729,7 +766,27 @@ void AFightGameMode::UpdateActors(float DeltaSeconds, bool bSnapCamera)
 	{
 		if (Fighters[I]) Fighters[I]->UpdateFromState(State.F[I]);
 	}
+
+	// Какая зона арены сейчас видна — читается из состояния симуляции.
+	const bool bZone1 = (ArenaKind == 0 && State.Zone == 0);
+	const bool bZone2 = (ArenaKind == 0 && State.Zone == 1);
+	for (AActor* Wall : WallActors) { if (Wall) Wall->SetActorHiddenInGame(!bZone1); }
+	for (AActor* Wall : WallActors2) { if (Wall) Wall->SetActorHiddenInGame(!bZone2); }
 	if (FightCamera) FightCamera->UpdateFromState(State, DeltaSeconds, bSnapCamera);
+
+	// Передний план скрывается (раздел 9 ТЗ): зрители между камерой и бойцами не должны их закрывать.
+	const FVector Mid = (AFighterActor::ToWorld(State.F[0].X, State.F[0].Y, 0) + AFighterActor::ToWorld(State.F[1].X, State.F[1].Y, 0)) * 0.5f;
+	FVector ToCamera = FightCamera ? (FightCamera->GetActorLocation() - Mid) : FVector::ForwardVector;
+	ToCamera.Z = 0.f;
+	ToCamera = ToCamera.GetSafeNormal();
+	for (AActor* Spectator : CrowdActors)
+	{
+		if (!Spectator) continue;
+		FVector ToSpectator = Spectator->GetActorLocation() - Mid;
+		ToSpectator.Z = 0.f;
+		const bool bInFront = FVector::DotProduct(ToSpectator.GetSafeNormal(), ToCamera) > 0.15f;
+		Spectator->SetActorHiddenInGame(ArenaKind != 2 || bInFront);
+	}
 }
 
 // ---------------------------------------------------------------------------- отладочная отрисовка
@@ -738,19 +795,27 @@ void AFightGameMode::DrawDebug()
 {
 	const UWorld* World = GetWorld();
 
-	if (Arena.Radius > 0)
+	const Fc::ArenaDef& Active = (ArenaKind == 0 && State.Zone == 1) ? Arena2 : Arena;
+	if (Active.Radius > 0)
 	{
 		// открытая арена: граница без стены
-		DrawDebugCircle(World, FVector(0, 0, 1), Arena.Radius * 0.1f, 96, FColor(90, 90, 90), false, -1.f, 0, 3.f, FVector(1, 0, 0), FVector(0, 1, 0), false);
+		DrawDebugCircle(World, FVector(0, 0, 1), Active.Radius * 0.1f, 96, FColor(90, 90, 90), false, -1.f, 0, 3.f, FVector(1, 0, 0), FVector(0, 1, 0), false);
+	}
+	if (Active.CrowdRadius > 0)
+	{
+		// «Живой круг»: граница толпы; зелёная, когда толпа за кого-то из бойцов
+		const bool bFavor = State.Respect[0] >= Fc::kRespectMax || State.Respect[1] >= Fc::kRespectMax;
+		DrawDebugCircle(World, FVector(0, 0, 2), Active.CrowdRadius * 0.1f, 96, bFavor ? FColor(80, 220, 90) : FColor(230, 200, 60), false, -1.f, 0, 4.f, FVector(1, 0, 0), FVector(0, 1, 0), false);
 	}
 
-	// стены арены из схемы симуляции: линия на высоте бортика и на высоте головы
-	for (int32 W = 0; W < Arena.NumWalls; ++W)
+	// стены арены из схемы симуляции: линия на высоте бортика и на высоте головы; разрушаемая — жёлтая
+	for (int32 W = 0; W < Active.NumWalls; ++W)
 	{
-		const Fc::WallDef& Wall = Arena.Walls[W];
+		const Fc::WallDef& Wall = Active.Walls[W];
 		for (int32 Z : { 300, 2000 })
 		{
-			DrawDebugLine(World, AFighterActor::ToWorld(Wall.Ax, Wall.Ay, Z), AFighterActor::ToWorld(Wall.Bx, Wall.By, Z), FColor(200, 110, 60), false, -1.f, 0, 3.f);
+			DrawDebugLine(World, AFighterActor::ToWorld(Wall.Ax, Wall.Ay, Z), AFighterActor::ToWorld(Wall.Bx, Wall.By, Z),
+				Wall.Breakable ? FColor(240, 200, 30) : FColor(200, 110, 60), false, -1.f, 0, 3.f);
 		}
 	}
 
@@ -829,6 +894,11 @@ FString AFightGameMode::DescribePlayer(int32 Player) const
 		FString Kurazh = F.KurazhFrames > 0 ? FString::Printf(TEXT("АКТИВЕН, %.1f с"), F.KurazhFrames / 60.f) : (F.KurazhUsed ? FString(TEXT("потрачен")) : FString(TEXT("готов [К]")));
 		const bool bRage = F.Health > 0 && F.Health * 100 < Fc::kMaxHealth * Fc::kRageHealthPct;
 		Out += FString::Printf(TEXT("Кураж: %s"), *Kurazh);
+		if (ArenaKind == 2 || State.Respect[Player] > 0)
+		{
+			Out += FString::Printf(TEXT("      Уважение толпы: %d / %d%s"), State.Respect[Player], Fc::kRespectMax,
+				State.Respect[Player] >= Fc::kRespectMax ? TEXT(" — ТОЛПА ЗА ТЕБЯ") : TEXT(""));
+		}
 		if (bRage) Out += F.RageUsed ? TEXT("      НА ЗЛОСТИ (довод потрачен)") : TEXT("      НА ЗЛОСТИ — «Последний довод» готов");
 		Out += TEXT("\n");
 	}
@@ -922,6 +992,8 @@ void AFightGameMode::RefreshHudText()
 		Center = FString::Printf(TEXT("ТРЕНИРОВКА\nкадр %d"), State.Frame);
 	}
 	if (State.Hitstop > 0) Center += FString::Printf(TEXT("\nхитстоп %d"), State.Hitstop);
+	if (State.Freeze > 0) Center += TEXT("\nпереход во вторую зону арены");
+	else if (ArenaKind == 0 && State.Zone == 1) Center += TEXT("\nвторая зона арены");
 	if (FlashFrames > 0) Center += TEXT("\n") + FlashText;
 
 	if (State.Phase == Fc::Ph_RoundEnd)
@@ -964,6 +1036,7 @@ void AFightGameMode::RefreshHudText()
 	CenterText = FText::FromString(Center);
 
 	static const TCHAR* DummyNames[3] = { TEXT("игрок 2"), TEXT("стоит без блока"), TEXT("сидит, блок низа") };
+	static const TCHAR* ArenaNames[3] = { TEXT("закрытая, жёлтая стена ломается"), TEXT("открытая"), TEXT("Живой круг") };
 	static const TCHAR* AiNames[4] = { TEXT("человек"), TEXT("ИИ лёгкий"), TEXT("ИИ средний"), TEXT("ИИ сложный") };
 	static const TCHAR* BreakNames[4] = { TEXT("нет"), TEXT("кнопкой 1"), TEXT("кнопкой 2"), TEXT("1+2") };
 	HelpText = FText::FromString(FString::Printf(
@@ -977,7 +1050,7 @@ void AFightGameMode::RefreshHudText()
 		*Lib(0).FighterName, *Lib(1).FighterName,
 		bNet ? TEXT("ВКЛ") : TEXT("выкл"), kNetPresets[NetProfile].Name,
 		RoundsSetting, kTimeOptions[TimeSetting] > 0 ? *FString::Printf(TEXT("%d с"), kTimeOptions[TimeSetting]) : TEXT("без таймера"),
-		ArenaKind == 0 ? TEXT("закрытая") : TEXT("открытая"), AiNames[OpponentAI]));
+		ArenaNames[ArenaKind], AiNames[OpponentAI]));
 }
 
 // ---------------------------------------------------------------------------- демо (-FightDemo)

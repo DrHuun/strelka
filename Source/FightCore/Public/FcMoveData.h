@@ -72,12 +72,15 @@ namespace Fc
 	};
 
 	// Стена — отрезок A->B на полу; арена — слева от него (обход против часовой стрелки).
-	struct WallDef { int32_t Ax, Ay, Bx, By; };
+	// Breakable — разрушаемый элемент: тяжёлый удар (или любой с «Вмазкой» в Кураже) проламывает его,
+	// и бой переходит во вторую зону арены.
+	struct WallDef { int32_t Ax, Ay, Bx, By; int32_t Breakable; };
 
 	// Упрощённая схема арены для симуляции (ТЗ, раздел 9): отрезки стен и/или круглая граница без стены.
 	struct ArenaDef
 	{
-		int32_t Radius;    // > 0 — открытая арена: бойцов просто не выпускает за круг
+		int32_t Radius;      // > 0 — открытая арена: бойцов просто не выпускает за круг
+		int32_t CrowdRadius; // > 0 — «Живой круг»: граница — кольцо зрителей, оно выталкивает обратно
 		int32_t NumWalls;
 		WallDef Walls[kMaxWalls];
 	};
@@ -86,6 +89,7 @@ namespace Fc
 	{
 		const MoveSet* Moves[2];
 		const ArenaDef* Arena;
+		const ArenaDef* Zone2;   // вторая зона арены после разрушения; nullptr — её нет
 	};
 
 	inline int32_t MoveTotalFrames(const MoveDef& M) { return M.Startup + M.Active - 1 + M.Recovery; }
@@ -105,9 +109,16 @@ namespace Fc
 	{
 		std::memset(&A, 0, sizeof(ArenaDef));
 		A.NumWalls = 4;
-		A.Walls[0] = WallDef{ -HalfMm, -HalfMm,  HalfMm, -HalfMm };
-		A.Walls[1] = WallDef{  HalfMm, -HalfMm,  HalfMm,  HalfMm };
-		A.Walls[2] = WallDef{  HalfMm,  HalfMm, -HalfMm,  HalfMm };
-		A.Walls[3] = WallDef{ -HalfMm,  HalfMm, -HalfMm, -HalfMm };
+		A.Walls[0] = WallDef{ -HalfMm, -HalfMm,  HalfMm, -HalfMm, 0 };
+		A.Walls[1] = WallDef{  HalfMm, -HalfMm,  HalfMm,  HalfMm, 0 }; // правая стена (+X)
+		A.Walls[2] = WallDef{  HalfMm,  HalfMm, -HalfMm,  HalfMm, 0 };
+		A.Walls[3] = WallDef{ -HalfMm,  HalfMm, -HalfMm, -HalfMm, 0 };
+	}
+
+	// «Живой круг»: стен нет, граница — толпа.
+	inline void MakeCrowdArena(ArenaDef& A, int32_t RadiusMm)
+	{
+		std::memset(&A, 0, sizeof(ArenaDef));
+		A.CrowdRadius = RadiusMm;
 	}
 }

@@ -500,6 +500,148 @@ bool FStrelkaFrameDataTest::RunTest(const FString& Parameters)
 		TestTrue(TEXT("ничья: очко обоим"), S.Wins[0] == 1 && S.Wins[1] == 1);
 	}
 
+	// --- «Живой круг» и «Уважение толпы» (раздел 6) ---
+	{
+		const int32 Cross = San.FindIndex(TEXT("SAN_003"));
+		if (TestTrue(TEXT("у Сани есть кросс"), Cross >= 0))
+		{
+			const Fc::MoveDef& CrossDef = San.Set.Moves[Cross];
+			const Fc::MatchData CrowdData = World.DataIn(0, 0, World.Crowd); // толпа на радиусе 4000
+			int32 BounceFrames[2] = { 0, 0 };
+			for (int32 Pass = 0; Pass < 2; ++Pass)
+			{
+				// проход 1: толпа уже за атакующего — оглушение длиннее на 4 кадра
+				Fc::MatchState S;
+				Fc::InitMatch(S, 800, 0, 0, 3500); // манекен в 100 мм от толпы
+				S.F[1].NoGuard = 1;
+				if (Pass == 1) S.Respect[0] = Fc::kRespectMax;
+				bool bBounced = false, bEvent = false, bLay = false;
+				int32 EdgeX = 0;
+				for (int32 Frame = 1; Frame <= 140; ++Frame)
+				{
+					const int32 EventsBefore = S.EventCount;
+					Fc::Step(S, CrowdData, Frame <= 2 ? (uint32)CrossDef.Buttons : 0u, 0);
+					if (S.EventCount != EventsBefore && S.EventResult == Fc::Hr_CrowdBounce) { bEvent = true; EdgeX = S.F[1].X; }
+					if (S.F[1].State == Fc::St_CrowdBounce) { bBounced = true; ++BounceFrames[Pass]; }
+					bLay |= (S.F[1].State == Fc::St_Down);
+					if (bBounced && Fc::IsActionable(S.F[1])) break;
+				}
+				TestTrue(TEXT("Живой круг: толпа вытолкнула бойца"), bBounced && bEvent);
+				TestTrue(TEXT("Живой круг: отскок к центру"), S.F[1].X < EdgeX - 300);
+				TestFalse(TEXT("Живой круг: боец остаётся на ногах"), bLay);
+				if (Pass == 0) TestEqual(TEXT("Живой круг: уважение атакующему"), S.Respect[0], Fc::kRespectWall);
+			}
+			TestEqual(TEXT("Живой круг: толпа за атакующего — оглушение +4 кадра"), BounceFrames[1] - BounceFrames[0], Fc::kCrowdFavorBonus);
+
+			// комбо после толпы режется сильнее, чем у стены: второй удар — 60%, а не 70%
+			Fc::MatchState S;
+			Fc::InitMatch(S, 800, 0, 0, 3500);
+			S.F[1].NoGuard = 1;
+			TArray<int32> Drops;
+			bool bBounced = false;
+			for (int32 Frame = 1; Frame <= 140 && Drops.Num() < 2; ++Frame)
+			{
+				uint32 In = 0;
+				if (Frame <= 2) In = (uint32)CrossDef.Buttons;
+				else if (bBounced) In = MashMove(JabDef, Frame);
+				const int32 Before = S.F[1].Health;
+				Fc::Step(S, CrowdData, In, 0);
+				if (S.F[1].Health < Before) Drops.Add(Before - S.F[1].Health);
+				bBounced |= (S.F[1].State == Fc::St_CrowdBounce);
+			}
+			if (TestEqual(TEXT("Живой круг: комбо после толпы достаёт"), Drops.Num(), 2))
+			{
+				TestEqual(TEXT("Живой круг: второй удар — 60%"), Drops[1], FMath::Max(1, San.Rows[Jab].Damage * 60 / 100));
+			}
+		}
+
+		// контрхит и вырыв из броска поднимают уважение
+		const Fc::MoveDef& L = San.Set.Moves[Launcher];
+		Fc::MatchState S;
+		Fc::InitMatch(S, 800);
+		for (int32 Frame = 1; Frame <= 30; ++Frame)
+		{
+			// игрок 2 начинает лаунчер (d/f = вниз + влево), игрок 1 перебивает джебом
+			Fc::Step(S, Data, Frame <= 2 ? (uint32)JabDef.Buttons : 0u, Frame <= 2 ? (kP2DownForward | (uint32)L.Buttons) : 0u);
+		}
+		TestEqual(TEXT("уважение: контрхит"), S.Respect[0], Fc::kRespectCounterHit);
+
+		const int32 Throw = San.FindIndex(TEXT("SAN_030"));
+		if (TestTrue(TEXT("у Сани есть бросок"), Throw >= 0))
+		{
+			const Fc::MoveDef& T = San.Set.Moves[Throw];
+			Fc::InitMatch(S, 800);
+			for (int32 Frame = 1; Frame <= 60; ++Frame)
+			{
+				const uint32 Break = (Frame == T.Startup + 8) ? (uint32)T.BreakButton : 0u;
+				Fc::Step(S, Data, Frame <= 2 ? (uint32)T.Buttons : 0u, Break);
+			}
+			TestEqual(TEXT("уважение: вырыв из броска — тому, кто вырвался"), S.Respect[1], Fc::kRespectThrowBreak);
+			TestEqual(TEXT("уважение: бросавшему за вырыв ничего"), S.Respect[0], 0);
+		}
+	}
+
+	// --- разрушаемая арена (раздел 6) ---
+	{
+		const int32 Cross = San.FindIndex(TEXT("SAN_003"));   // с «Вмазкой», но лёгкий (хитстоп 6)
+		const int32 Heavy = FindFirst(San, [](const Fc::MoveDef& M) { return IsPlainRoot(M) && M.WallSplat && M.Hitstop >= Fc::kHeavyHitstop; });
+		if (TestTrue(TEXT("у Сани есть лёгкий и тяжёлый удары с Вмазкой"), Cross >= 0 && Heavy >= 0))
+		{
+			const Fc::MatchData BreakData = World.DataIn(0, 0, World.BoxBreak, &World.Zone2); // разрушаемая стена на X = +4000
+			// 0 — лёгкий удар: обычная вмазка; 1 — тяжёлый: пролом; 2 — лёгкий в Кураже: пролом; 3 — тяжёлый в обычную стену: вмазка
+			for (int32 Pass = 0; Pass < 4; ++Pass)
+			{
+				const Fc::MoveDef& M = San.Set.Moves[(Pass == 1 || Pass == 3) ? Heavy : Cross];
+				const Fc::MatchData& UseData = (Pass == 3) ? World.Data(0, 0, true) : BreakData;
+				const int32 Start = (Pass == 2) ? 6 : 1;
+				Fc::MatchState S;
+				Fc::InitMatch(S, 800, 60, 2, 3200);
+				S.F[1].NoGuard = 1;
+				bool bSplat = false, bBreak = false;
+				int32 FreezeFrames = 0, TimerAtBreak = 0, StunAtBreak = 0;
+				for (int32 Frame = 1; Frame <= 200; ++Frame)
+				{
+					uint32 In = 0;
+					if (Pass == 2 && Frame <= 2) In = Fc::In_K;
+					if (Frame == Start || Frame == Start + 1) In = (uint32)M.Buttons;
+					const int32 EventsBefore = S.EventCount;
+					Fc::Step(S, UseData, In, 0);
+					if (S.EventCount != EventsBefore && S.EventResult == Fc::Hr_ArenaBreak)
+					{
+						bBreak = true;
+						TimerAtBreak = S.Timer;
+						StunAtBreak = S.F[1].Stun;
+						TestTrue(TEXT("разрушение: бойцы перенесены в центр второй зоны"), FMath::Abs(S.F[0].X + S.F[1].X) <= 2);
+					}
+					else if (S.Freeze > 0)
+					{
+						++FreezeFrames;
+						TestTrue(TEXT("разрушение: во время вставки симуляция стоит"), S.Timer == TimerAtBreak && S.F[1].Stun == StunAtBreak);
+					}
+					bSplat |= (S.F[1].State == Fc::St_WallSplat);
+					if ((bSplat || bBreak) && Fc::IsActionable(S.F[1])) break;
+				}
+				if (Pass == 0 || Pass == 3)
+				{
+					TestTrue(TEXT("разрушение: без тяжёлого удара или не та стена — обычная вмазка"), bSplat && !bBreak && S.Zone == 0);
+				}
+				else
+				{
+					TestTrue(Pass == 1 ? TEXT("разрушение: тяжёлый удар проламывает стену") : TEXT("разрушение: в Кураже стену проламывает и лёгкий удар"), bBreak && !bSplat);
+					TestEqual(TEXT("разрушение: бой во второй зоне"), S.Zone, 1);
+					TestEqual(TEXT("разрушение: вставка 1,5 секунды"), FreezeFrames, Fc::kArenaBreakFreeze - 1);
+				}
+			}
+
+			// вторая зона остаётся на следующие раунды, и её стены дальше
+			Fc::MatchState S;
+			Fc::InitMatch(S, 800, 0, 0, 0);
+			S.Zone = 1;
+			for (int32 Frame = 0; Frame < 400; ++Frame) Fc::Step(S, BreakData, Fc::In_Left, Fc::In_Left);
+			TestTrue(TEXT("вторая зона: стены на 6 м, а не на 4"), S.F[0].X < -5000 && S.F[0].X >= -6000 + Fc::kPushRadius - 2);
+		}
+	}
+
 	// --- у стены отталкивает не соперника, а атакующего ---
 	{
 		int32 Gap[2] = { 0, 0 };
