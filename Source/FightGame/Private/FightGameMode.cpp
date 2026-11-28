@@ -241,7 +241,7 @@ void AFightGameMode::BeginPlay()
 	for (int32 I = 0; I < 2; ++I)
 	{
 		Fighters[I] = GetWorld()->SpawnActor<AFighterActor>(FVector::ZeroVector, FRotator::ZeroRotator, Params);
-		Fighters[I]->SetBaseColor(I == 0 ? FLinearColor(0.1f, 0.35f, 1.f) : FLinearColor(1.f, 0.15f, 0.1f));
+		Fighters[I]->SetupVisual(I, I == 0 ? FLinearColor(0.1f, 0.35f, 1.f) : FLinearColor(1.f, 0.15f, 0.1f));
 	}
 	FightCamera = GetWorld()->SpawnActor<AFightCameraActor>(FVector::ZeroVector, FRotator::ZeroRotator, Params);
 	for (AFightPlayerController* PC : Controllers)
@@ -832,7 +832,11 @@ void AFightGameMode::UpdateActors(float DeltaSeconds, bool bSnapCamera)
 {
 	for (int32 I = 0; I < 2; ++I)
 	{
-		if (Fighters[I]) Fighters[I]->UpdateFromState(State.F[I]);
+		if (!Fighters[I]) continue;
+		const Fc::Fighter& F = State.F[I];
+		const Fc::MoveSet& Set = Lib(I).Set;
+		const Fc::MoveDef* Move = (F.State == Fc::St_Attack && F.MoveIdx >= 0 && F.MoveIdx < Set.Num) ? &Set.Moves[F.MoveIdx] : nullptr;
+		Fighters[I]->UpdateFromState(F, State.Frame, Move);
 	}
 
 	// Какая зона арены сейчас видна — читается из состояния симуляции.

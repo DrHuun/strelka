@@ -12,3 +12,6 @@ DerivedDataCache/
 *.sdf
 *.xcworkspace
 *.xcodeproj
+
+# Манекены Unreal скопированы из шаблонов движка: контент Epic в открытый репозиторий не выкладывается
+Content/Characters/
