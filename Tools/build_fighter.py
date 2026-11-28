@@ -15,6 +15,7 @@ from mathutils import Vector, Matrix
 argv = sys.argv[sys.argv.index('--') + 1:]
 CHAR, UAL1, UAL2, OUT, NAME = argv[:5]
 HAIR = argv[5] if len(argv) > 5 else ''
+MOCAP_DIR = argv[6] if len(argv) > 6 else ''   # folder with CMU motion capture clips (RancidMilk glTF conversion)
 OUT = os.path.abspath(OUT)   # Blender resolves relative image paths against its own folder
 os.makedirs(OUT, exist_ok=True)
 
@@ -311,6 +312,141 @@ for clip, (fn, t_chamber, t_hit, t_hold, t_back, t_end) in OWN_CLIPS.items():
 for pb in arm.pose.bones:
     pb.matrix_basis = BASE[pb.name]
 
+# ---------------------------------------------------------------- motion capture: real kicks
+# CMU mocap (mocap.cs.cmu.edu, glTF conversion by RancidMilk) is on its own skeleton and is recorded as long
+# takes of a karateka walking across the hall. Both skeletons rest in the same T-pose facing the same way,
+# so a bone's world rotation away from its rest pose carries over directly. Each clip is a window around
+# the moment the foot is highest, turned to face forward, with the walk across the hall taken out, and
+# eased in and out of the idle stance.
+# name -> (file, frame of the hit at 24 fps, frames before, frames after)
+MOCAP_CLIPS = {
+    'Mocap_Kick_Front': ('135_04', 76, 14, 16),
+    'Mocap_Kick_High': ('135_07', 156, 14, 16),
+    'Mocap_Kick_Side': ('135_11', 124, 14, 16),
+}
+MOCAP_MAP = [('hip', 'pelvis'), ('abdomen', 'spine_01'), ('chest', 'spine_03'), ('neck', 'neck_01'), ('head', 'Head')]
+for side_src, side_dst in (('l', 'l'), ('r', 'r')):
+    MOCAP_MAP += [(side_src + 'Collar', 'clavicle_' + side_dst), (side_src + 'Shldr', 'upperarm_' + side_dst),
+                  (side_src + 'ForeArm', 'lowerarm_' + side_dst), (side_src + 'Hand', 'hand_' + side_dst),
+                  (side_src + 'Thigh', 'thigh_' + side_dst), (side_src + 'Shin', 'calf_' + side_dst),
+                  (side_src + 'Foot', 'foot_' + side_dst)]
+BASE_POSE = {name: (m.to_translation(), m.to_quaternion()) for name, m in BASE.items()}
+mocap_done = {}
+
+
+def write_action(clip, frames):
+    """frames: list of {bone: (location, quaternion)} — one key per scene frame."""
+    act = bpy.data.actions.new(clip)
+    use_action(act)
+    last = {}
+    for index, pose in enumerate(frames):
+        for pb in arm.pose.bones:
+            loc, quat = pose[pb.name]
+            quat = quat.copy()
+            if pb.name in last and last[pb.name].dot(quat) < 0:
+                quat.negate()
+            last[pb.name] = quat
+            pb.rotation_quaternion = quat
+            pb.keyframe_insert('rotation_quaternion', frame=index)
+            if pb.name == 'pelvis':
+                pb.location = loc
+                pb.keyframe_insert('location', frame=index)
+    use_action(None)
+
+
+def retarget(clip, file, hit, before, after):
+    path = os.path.join(MOCAP_DIR, file + '.glb')
+    if not os.path.exists(path):
+        print('MOCAP MISSING', path)
+        return
+    known = set(bpy.context.scene.objects)
+    known_actions = set(bpy.data.actions)
+    bpy.ops.import_scene.gltf(filepath=path)
+    new = set(bpy.context.scene.objects) - known
+    src = next(o for o in new if o.type == 'ARMATURE')
+
+    def rot(m):
+        return m.to_3x3().normalized()
+
+    src_rest = {a: rot(src.matrix_world @ src.data.bones[a].matrix_local) for a, _ in MOCAP_MAP}
+    dst_rest = {b: rot(arm.data.bones[b].matrix_local) for _, b in MOCAP_MAP}
+    w = src.matrix_world
+    src_leg = ((w @ src.data.bones['rThigh'].head_local) - (w @ src.data.bones['rFoot'].head_local)).length
+    dst_leg = (arm.data.bones['thigh_r'].head_local - arm.data.bones['foot_r'].head_local).length
+    scale = dst_leg / src_leg
+    stand = (w @ src.data.bones['hip'].head_local).z - min((w @ b.tail_local).z for b in src.data.bones)
+
+    start, end = hit - before, hit + after
+    count = end - start + 1
+
+    def hip_at(frame):
+        scene.frame_set(frame)
+        m = src.matrix_world @ src.pose.bones['hip'].matrix
+        return m.translation.copy(), rot(m)
+
+    p0, r0 = hip_at(start)
+    p1, _ = hip_at(end)
+    # the kick must go forward (-Y): turn the take so that, at the hit, the higher foot points away from the hips
+    ph, _ = hip_at(hit)
+    feet = [(src.matrix_world @ src.pose.bones[n].matrix).translation.copy() for n in ('lFoot', 'rFoot')]
+    forward = max(feet, key=lambda v: v.z) - ph
+    turn_z = Matrix.Rotation(-math.pi / 2 - math.atan2(forward.y, forward.x), 3, 'Z')
+
+    for pb in arm.pose.bones:
+        pb.matrix_basis = BASE[pb.name]
+    refresh()
+    base_pelvis = arm.pose.bones['pelvis'].matrix.translation.copy()
+    base_foot_z = min(arm.pose.bones[n].matrix.translation.z for n in ('foot_l', 'foot_r'))
+    floor_z = (w @ src.data.bones['hip'].head_local).z   # hip height is measured from the rest pose origin
+
+    frames = []
+    for i in range(count):
+        p, _ = hip_at(start + i)
+        src_rots = {a: rot(src.matrix_world @ src.pose.bones[a].matrix) for a, _ in MOCAP_MAP}
+        t = i / max(count - 1, 1)
+        drift = p0 + (p1 - p0) * t                      # the walk across the hall, taken out
+        offset = turn_z @ Vector((p.x - drift.x, p.y - drift.y, 0.0)) * scale
+        offset.z = (p.z - floor_z - stand) * scale      # how far the hips are below standing height
+        for pb in arm.pose.bones:
+            pb.matrix_basis = BASE[pb.name]
+        refresh()
+        for a, b in MOCAP_MAP:
+            pb = arm.pose.bones[b]
+            world = turn_z @ (src_rots[a] @ src_rest[a].inverted()) @ dst_rest[b]
+            m = world.to_4x4()
+            m.translation = (base_pelvis + offset) if b == 'pelvis' else pb.matrix.translation.copy()
+            pb.matrix = m
+            refresh()
+        # the legs are not the same length as the performer's: put the standing foot back on the floor
+        pelvis = arm.pose.bones['pelvis']
+        low = min(arm.pose.bones[n].matrix.translation.z for n in ('foot_l', 'foot_r'))
+        pelvis.matrix = Matrix.Translation((0, 0, base_foot_z - low)) @ pelvis.matrix
+        refresh()
+        # ease in and out of the idle stance
+        weight = min(1.0, i / 5.0, (count - 1 - i) / 5.0)
+        weight = weight * weight * (3 - 2 * weight)
+        pose = {}
+        for pb in arm.pose.bones:
+            base_loc, base_quat = BASE_POSE[pb.name]
+            pose[pb.name] = (base_loc.lerp(pb.location, weight), base_quat.slerp(pb.rotation_quaternion, weight))
+        frames.append(pose)
+    for o in new:
+        bpy.data.objects.remove(o, do_unlink=True)
+    for act in set(bpy.data.actions) - known_actions:
+        bpy.data.actions.remove(act)
+    write_action(clip, frames)
+    found.append(clip)
+    mocap_done[clip] = before
+    print('MOCAP CLIP %s from %s: %d frames, hit at %.2f, scale %.4f, stand %.1f, hips %.1f..%.1f' % (
+        clip, file, count, before / max(count - 1, 1), scale, stand, min(p0.z, p1.z), max(p0.z, p1.z)))
+
+
+if MOCAP_DIR:
+    for clip, (file, hit, before, after) in MOCAP_CLIPS.items():
+        retarget(clip, file, hit, before, after)
+    for pb in arm.pose.bones:
+        pb.matrix_basis = BASE[pb.name]
+
 for want in found:
     act = bpy.data.actions[want]
     track = arm.animation_data.nla_tracks.new()
@@ -482,5 +618,13 @@ try:
         scene.frame_set(round(spec[2] * FPS / 30.0))
         scene.render.filepath = os.path.join(OUT, 'own', '%s_%s.png' % (NAME, clip))
         bpy.ops.render.render(write_still=True)
+    # motion capture clips: five frames each, the middle one is the hit
+    scene.render.resolution_x, scene.render.resolution_y = 420, 480
+    for clip, hit_index in mocap_done.items():
+        use_action(bpy.data.actions[clip])
+        for n, frame in enumerate((hit_index - 9, hit_index - 4, hit_index, hit_index + 5, hit_index + 10)):
+            scene.frame_set(frame)
+            scene.render.filepath = os.path.join(OUT, 'own', '%s_%s_%d.png' % (NAME, clip, n))
+            bpy.ops.render.render(write_still=True)
 except Exception as e:
     print('PREVIEW FAILED', repr(e))
