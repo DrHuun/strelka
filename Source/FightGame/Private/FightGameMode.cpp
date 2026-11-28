@@ -33,8 +33,7 @@ namespace
 	const int32 kMatchOverFrames = 300;      // сколько висит итог матча перед новым
 	const int32 kArenaHalfMm = 8000;         // закрытая арена 16 x 16 м (ТЗ: 16–24 м)
 	const int32 kWallResetOffsetMm = 6450;   // «сброс к стене»: игрок 2 в 25 см от правой стены
-	const int32 kRoundSeconds = 60;
-	const int32 kRoundsToWin = 2;
+	const int32 kTimeOptions[] = { 30, 45, 60, 99, 0 }; // секунд на раунд; 0 — без таймера
 
 	// Профили имитатора сети: задержка в одну сторону (кадры), джиттер, потери (десятые доли процента), задержка ввода.
 	struct FNetPreset { const TCHAR* Name; int32 Delay; int32 Jitter; int32 LossPermille; int32 InputDelay; };
@@ -115,6 +114,35 @@ AFightGameMode::AFightGameMode()
 	Fc::MakeBoxArena(Arena, kArenaHalfMm);
 }
 
+int32 AFightGameMode::RuleSeconds() const { return bVersus ? kTimeOptions[TimeSetting] : 0; }
+int32 AFightGameMode::RuleWins() const { return bVersus ? RoundsSetting / 2 + 1 : 0; }
+
+// Схема арены для симуляции и её видимые стены.
+void AFightGameMode::ApplyArena()
+{
+	if (ArenaKind == 0) Fc::MakeBoxArena(Arena, kArenaHalfMm);
+	else Fc::MakeOpenArena(Arena, kArenaHalfMm);
+	for (AActor* Wall : WallActors)
+	{
+		if (Wall) Wall->SetActorHiddenInGame(ArenaKind != 0);
+	}
+}
+
+// Хэш данных приёмов: по сети матч начнётся только при одинаковых данных у обоих игроков.
+uint64 AFightGameMode::ComputeDataHash() const
+{
+	uint64 H = 1469598103934665603ull;
+	auto Mix = [&H](const void* Data, int32 Size)
+	{
+		const uint8* P = static_cast<const uint8*>(Data);
+		for (int32 I = 0; I < Size; ++I) { H ^= P[I]; H *= 1099511628211ull; }
+	};
+	for (const FFightMoveLibrary& Fighter : Roster.Fighters) Mix(&Fighter.Set, sizeof(Fc::MoveSet));
+	const int32 Layout = (int32)sizeof(Fc::MatchState);
+	Mix(&Layout, sizeof(Layout));
+	return H;
+}
+
 Fc::MatchData AFightGameMode::MakeData() const
 {
 	Fc::MatchData Data;
@@ -147,6 +175,45 @@ void AFightGameMode::BeginPlay()
 	DemoStartTime = FPlatformTime::Seconds();
 	if (bDemo && Roster.Fighters.Num() > 1) FighterChoice[1] = 1;
 	bNet = FParse::Param(FCommandLine::Get(), TEXT("FightNet")); // сразу включить имитатор сети с откатом
+	bBot = FParse::Param(FCommandLine::Get(), TEXT("FightBot"));
+	StartSeconds = FPlatformTime::Seconds();
+	float QuitAfter = 0.f;
+	if (FParse::Value(FCommandLine::Get(), TEXT("FightQuitAfter="), QuitAfter)) QuitAtSeconds = StartSeconds + QuitAfter;
+
+	int32 MyFighter = 0;
+	FParse::Value(FCommandLine::Get(), TEXT("Fighter="), MyFighter);
+	MyFighter = FMath::Clamp(MyFighter, 0, Roster.Fighters.Num() - 1);
+
+	// Матч по сети: -Host=7777 у хозяина, -Join=192.168.0.5:7777 у гостя.
+	int32 HostPort = 0;
+	FString JoinTarget;
+	if (FParse::Value(FCommandLine::Get(), TEXT("Host="), HostPort) && HostPort > 0)
+	{
+		bUdp = true;
+		bVersus = true;
+		bNet = false;
+		FighterChoice[0] = MyFighter;
+		FFightNetConfig Config;
+		Config.Fighter[0] = MyFighter;
+		Config.RoundSeconds = RuleSeconds();
+		Config.RoundsToWin = RuleWins();
+		Config.ArenaKind = ArenaKind;
+		Config.DataHash = ComputeDataHash();
+		Link.Host(HostPort, Config);
+		UE_LOG(LogFight, Display, TEXT("Сеть: жду соперника на порту %d"), HostPort);
+	}
+	else if (FParse::Value(FCommandLine::Get(), TEXT("Join="), JoinTarget) && !JoinTarget.IsEmpty())
+	{
+		bUdp = true;
+		bVersus = true;
+		bNet = false;
+		FString Address = JoinTarget;
+		FString PortText;
+		int32 Port = 7777;
+		if (JoinTarget.Split(TEXT(":"), &Address, &PortText)) Port = FCString::Atoi(*PortText);
+		Link.Join(Address, Port, MyFighter, ComputeDataHash());
+		UE_LOG(LogFight, Display, TEXT("Сеть: подключаюсь к %s:%d"), *Address, Port);
+	}
 
 	ResetMatch();
 
@@ -198,10 +265,10 @@ void AFightGameMode::SpawnStage()
 	UStaticMesh* Cube = LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Cube.Cube"));
 	UMaterialInterface* BaseMaterial = LoadObject<UMaterialInterface>(nullptr, TEXT("/Engine/BasicShapes/BasicShapeMaterial.BasicShapeMaterial"));
 
-	auto SpawnBlock = [&](UStaticMesh* Mesh, const FVector& Location, const FRotator& Rotation, const FVector& Scale, const FLinearColor& Color)
+	auto SpawnBlock = [&](UStaticMesh* Mesh, const FVector& Location, const FRotator& Rotation, const FVector& Scale, const FLinearColor& Color) -> AActor*
 	{
 		AStaticMeshActor* Actor = World->SpawnActor<AStaticMeshActor>(Location, Rotation);
-		if (!Actor) return;
+		if (!Actor) return nullptr;
 		UStaticMeshComponent* Comp = Actor->GetStaticMeshComponent();
 		Comp->SetMobility(EComponentMobility::Movable);
 		Comp->SetStaticMesh(Mesh);
@@ -213,6 +280,7 @@ void AFightGameMode::SpawnStage()
 			Material->SetVectorParameterValue(TEXT("Color"), Color);
 			Comp->SetMaterial(0, Material);
 		}
+		return Actor;
 	};
 
 	// пол: плоскость 40 x 40 м
@@ -228,7 +296,7 @@ void AFightGameMode::SpawnStage()
 		const FVector Dir = B - A;
 		const FVector Outward(Dir.Y, -Dir.X, 0.f); // арена слева от A->B, значит наружу — вправо
 		const FVector Center = (A + B) * 0.5f + Outward.GetSafeNormal() * 10.f + FVector(0, 0, 15.f);
-		SpawnBlock(Cube, Center, Dir.Rotation(), FVector(Dir.Size() / 100.f + 0.2f, 0.2f, 0.3f), FLinearColor(0.45f, 0.2f, 0.12f));
+		WallActors.Add(SpawnBlock(Cube, Center, Dir.Rotation(), FVector(Dir.Size() / 100.f + 0.2f, 0.2f, 0.3f), FLinearColor(0.45f, 0.2f, 0.12f)));
 	}
 
 	// свет: солнце + небо, без запекания
@@ -274,7 +342,10 @@ void AFightGameMode::SetupPlayers()
 void AFightGameMode::ResetMatch(bool bAtWall)
 {
 	// Тренировка: без таймера, раунды бесконечные. Бой: 60 секунд, до 2 побед (раздел 5 ТЗ).
-	Fc::InitMatch(State, Fc::kStartDistance, bVersus ? kRoundSeconds : 0, bVersus ? kRoundsToWin : 0, bAtWall ? kWallResetOffsetMm : 0);
+	ApplyArena();
+	Fc::InitMatch(State, Fc::kStartDistance, RuleSeconds(), RuleWins(), bAtWall ? kWallResetOffsetMm : 0);
+	AI[0].Reset(0xA11CE000u + (uint32)State.Frame, bBot ? 3 : 2);
+	AI[1].Reset(0xB0B00000u + (uint32)FighterChoice[1], bBot ? 3 : FMath::Max(OpponentAI, 1));
 	if (bNet)
 	{
 		// Сетевой режим: состояние живёт в двух сессиях отката, на экран идёт копия от клиента 0.
@@ -282,7 +353,7 @@ void AFightGameMode::ResetMatch(bool bAtWall)
 		for (int32 I = 0; I < 2; ++I)
 		{
 			if (!NetPeer[I]) NetPeer[I] = MakeUnique<Fc::RollbackSession>();
-			NetPeer[I]->Init(Data, I, kNetPresets[NetProfile].InputDelay, Fc::kStartDistance, bVersus ? kRoundSeconds : 0, bVersus ? kRoundsToWin : 0);
+			NetPeer[I]->Init(Data, I, kNetPresets[NetProfile].InputDelay, Fc::kStartDistance, RuleSeconds(), RuleWins());
 			NetWire[I].Reset(0x5EED0000u + (uint32)I);
 		}
 		ApplyNetProfile();
@@ -296,6 +367,78 @@ void AFightGameMode::ResetMatch(bool bAtWall)
 	LastUse[0] = FLastUse();
 	LastUse[1] = FLastUse();
 	if (TapeMode == ETape::Playing) { TapeCursor = 0; TapeGap = 0; }
+}
+
+// Соединение установлено: настройки матча пришли от хозяина, запускаем свою сессию отката.
+void AFightGameMode::StartUdpMatch()
+{
+	const FFightNetConfig& Config = Link.GetConfig();
+	const int32 Last = Roster.Fighters.Num() - 1;
+	FighterChoice[0] = FMath::Clamp(Config.Fighter[0], 0, Last);
+	FighterChoice[1] = FMath::Clamp(Config.Fighter[1], 0, Last);
+	ArenaKind = Config.ArenaKind;
+	ApplyArena();
+	UdpLocal = Link.IsHost() ? 0 : 1;
+
+	NetPeer[0] = MakeUnique<Fc::RollbackSession>();
+	NetPeer[0]->Init(MakeData(), UdpLocal, Config.InputDelay, Fc::kStartDistance, Config.RoundSeconds, Config.RoundsToWin);
+	NetTick = 0;
+	UdpSyncSkips = 0;
+	UdpLastSkipTick = -1000;
+	UdpLoggedCheckpoint = 0;
+	AI[UdpLocal].Reset(0xC0DE0000u + (uint32)UdpLocal, 3);
+	Fc::LoadState(State, NetPeer[0]->Current());
+
+	SeenEvents = 0;
+	LastUse[0] = FLastUse();
+	LastUse[1] = FLastUse();
+	bUdpStarted = true;
+	UE_LOG(LogFight, Display, TEXT("Сеть: матч начат. Я игрок %d, бойцы %s — %s, задержка ввода %d, раунд %d с, до %d побед"),
+		UdpLocal + 1, *Lib(0).FighterName, *Lib(1).FighterName, Config.InputDelay, Config.RoundSeconds, Config.RoundsToWin);
+}
+
+// Один тик сетевого матча: принять ввод соперника, посчитать кадр (с откатом, если надо), отправить свой ввод.
+void AFightGameMode::StepUdp()
+{
+	if (!bUdpStarted || !NetPeer[0]) return;
+	Fc::RollbackSession& Session = *NetPeer[0];
+
+	Fc::RbPacket Packet;
+	while (Link.PopInput(Packet)) Session.Receive(Packet);
+
+	// Свой боец управляется с любого устройства: клавиатура и геймпад складываются.
+	uint32 In = (Controllers[0] ? Controllers[0]->PollInputMask() : 0) | (Controllers[1] ? Controllers[1]->PollInputMask() : 0);
+	if (bBot) In = AI[UdpLocal].Think(Session.Current(), UdpLocal, Lib(UdpLocal).Set, Lib(1 - UdpLocal).Set);
+
+	// Выравнивание скорости: если мы убежали вперёд на 2 кадра и больше, изредка пропускаем тик,
+	// иначе соперник всё время видел бы нас «из будущего» и откатывался на максимум.
+	const int32 RemoteFrame = Link.EstimateRemoteFrame(NetTick);
+	const bool bAhead = RemoteFrame >= 0 && Session.CurrentFrame() - RemoteFrame >= 2 && NetTick - UdpLastSkipTick >= 20;
+	if (bAhead)
+	{
+		UdpLastSkipTick = NetTick;
+		++UdpSyncSkips;
+	}
+	else
+	{
+		Session.Advance(In);
+	}
+
+	Session.BuildPacket(Packet);
+	Link.SendInput(Packet, Session.CurrentFrame(), NetTick);
+	++NetTick;
+	Fc::LoadState(State, Session.Current());
+
+	// Контрольные точки в лог: по ним два лога сверяются построчно.
+	int32 CheckFrame = 0;
+	uint64 CheckHash = 0;
+	if (Session.LastCheckpoint(CheckFrame, CheckHash) && CheckFrame != UdpLoggedCheckpoint)
+	{
+		UdpLoggedCheckpoint = CheckFrame;
+		const Fc::RbStats& St = Session.Stats();
+		UE_LOG(LogFight, Display, TEXT("Сеть: точка %d хэш %016llX | откатов %d, кадров отката %d, макс %d, ожиданий %d, пропусков %d, рассинхронов %d, пинг %d кадр."),
+			CheckFrame, CheckHash, St.Rollbacks, St.RollbackFrames, St.MaxRollback, St.Stalls, UdpSyncSkips, St.Desyncs, Link.GetRttFrames());
+	}
 }
 
 void AFightGameMode::ApplyNetProfile()
@@ -338,6 +481,17 @@ void AFightGameMode::Tick(float DeltaSeconds)
 
 	HandleTrainingKeys();
 
+	if (bUdp)
+	{
+		Link.Pump(FPlatformTime::Seconds());
+		if (Link.IsConnected() && !bUdpStarted) StartUdpMatch();
+	}
+	if (QuitAtSeconds > 0.0 && FPlatformTime::Seconds() >= QuitAtSeconds)
+	{
+		QuitAtSeconds = 0.0;
+		FPlatformMisc::RequestExit(false);
+	}
+
 	// Фиксированный шаг. DeltaSeconds решает только, СКОЛЬКО кадров симуляции пора посчитать;
 	// в саму симуляцию время не попадает — она шагает ровно на 1/60 с за вызов.
 	int32 Steps = 0;
@@ -373,6 +527,15 @@ void AFightGameMode::HandleTrainingKeys()
 	auto Pad = [PC0, PC1](const FKey& K) { return (PC0 && PC0->WasInputKeyJustPressed(K)) || (PC1 && PC1->WasInputKeyJustPressed(K)); };
 
 	if (Key(EKeys::One)) bShowHitboxes = !bShowHitboxes;
+	if (bUdp) return; // в сетевом матче правила задаёт хозяин при запуске, остальные клавиши отключены
+
+	// настройки боя
+	bool bRulesChanged = false;
+	if (Key(EKeys::Z)) { RoundsSetting = RoundsSetting % 5 + 1; bRulesChanged = true; }
+	if (Key(EKeys::X)) { TimeSetting = (TimeSetting + 1) % (int32)UE_ARRAY_COUNT(kTimeOptions); bRulesChanged = true; }
+	if (Key(EKeys::C)) { ArenaKind = 1 - ArenaKind; bRulesChanged = true; }
+	if (Key(EKeys::V)) { OpponentAI = (OpponentAI + 1) % 4; bRulesChanged = true; }
+	if (bRulesChanged) ResetMatch(false);
 	if (Key(EKeys::Two) || Pad(EKeys::Gamepad_Special_Right)) ResetMatch(false);
 	if (Key(EKeys::Three) || Pad(EKeys::Gamepad_Special_Left)) DummyMode = (DummyMode + 1) % 3;
 
@@ -426,8 +589,22 @@ void AFightGameMode::HandleTrainingKeys()
 
 void AFightGameMode::StepSimulation()
 {
+	if (bUdp)
+	{
+		StepUdp();
+		ObserveFrameData();
+		if (FlashFrames > 0) --FlashFrames;
+		if (SparkFrames > 0) --SparkFrames;
+		return;
+	}
+
 	uint32 In0 = Controllers[0] ? Controllers[0]->PollInputMask() : 0;
 	uint32 In1 = Controllers[1] ? Controllers[1]->PollInputMask() : 0;
+
+	// ИИ-соперник: такой же кадр ввода, как от геймпада (в бою; в тренировке соперник — манекен)
+	const bool bAiOpponent = bVersus && OpponentAI > 0 && TapeMode == ETape::Idle;
+	if (bAiOpponent || bBot) In1 = AI[1].Think(State, 1, Lib(1).Set, Lib(0).Set);
+	if (bBot) In0 = AI[0].Think(State, 0, Lib(0).Set, Lib(1).Set);
 
 	if (bDemo)
 	{
@@ -438,7 +615,7 @@ void AFightGameMode::StepSimulation()
 
 	// --- манекен (игрок 2 справа: его «назад» — вправо по экрану) ---
 	// В сетевом режиме состояние принадлежит сессиям отката — напрямую его не правим.
-	if (!bNet) State.F[1].NoGuard = (DummyMode == 1 || bDemo) ? 1 : 0;
+	if (!bNet) State.F[1].NoGuard = ((DummyMode == 1 && !bVersus) || bDemo) ? 1 : 0;
 	if (TapeMode == ETape::Recording)
 	{
 		// Во время записи игрок 1 управляет манекеном со своего устройства, сам стоит.
@@ -458,7 +635,7 @@ void AFightGameMode::StepSimulation()
 			if (++TapeCursor >= Tape.Num()) { TapeCursor = 0; TapeGap = kTapeGapFrames; }
 		}
 	}
-	else if (!bDemo)
+	else if (!bDemo && !bAiOpponent && !bBot)
 	{
 		if (DummyMode == 1) In1 = 0;
 		if (DummyMode == 2) In1 = Fc::In_Down | Fc::In_Right;
@@ -560,6 +737,12 @@ void AFightGameMode::UpdateActors(float DeltaSeconds, bool bSnapCamera)
 void AFightGameMode::DrawDebug()
 {
 	const UWorld* World = GetWorld();
+
+	if (Arena.Radius > 0)
+	{
+		// открытая арена: граница без стены
+		DrawDebugCircle(World, FVector(0, 0, 1), Arena.Radius * 0.1f, 96, FColor(90, 90, 90), false, -1.f, 0, 3.f, FVector(1, 0, 0), FVector(0, 1, 0), false);
+	}
 
 	// стены арены из схемы симуляции: линия на высоте бортика и на высоте головы
 	for (int32 W = 0; W < Arena.NumWalls; ++W)
@@ -731,7 +914,8 @@ void AFightGameMode::RefreshHudText()
 	if (bVersus)
 	{
 		const int32 Seconds = (State.Timer + Fc::kTickRate - 1) / Fc::kTickRate;
-		Center = FString::Printf(TEXT("БОЙ — раунд %d\n%d\nсчёт %d : %d (до %d побед)"), State.Round, Seconds, State.Wins[0], State.Wins[1], kRoundsToWin);
+		const FString Clock = State.RoundFrames > 0 ? FString::FromInt(Seconds) : FString(TEXT("∞"));
+		Center = FString::Printf(TEXT("БОЙ — раунд %d\n%s\nсчёт %d : %d (до %d побед)"), State.Round, *Clock, State.Wins[0], State.Wins[1], State.RoundsToWin);
 	}
 	else
 	{
@@ -751,7 +935,18 @@ void AFightGameMode::RefreshHudText()
 		Center += (State.MatchWinner < 0) ? FString(TEXT("\nМАТЧ: НИЧЬЯ")) : FString::Printf(TEXT("\nМАТЧ ЗА ИГРОКОМ %d — %s"), State.MatchWinner + 1, *Lib(State.MatchWinner).FighterName);
 	}
 
-	if (bNet && NetPeer[0] && NetPeer[1])
+	if (bUdp)
+	{
+		Center += FString::Printf(TEXT("\nСЕТЬ (UDP, %s): %s"), Link.IsHost() ? TEXT("хозяин") : TEXT("гость"), *Link.GetStatusText());
+		if (bUdpStarted && NetPeer[0])
+		{
+			const Fc::RbStats& St = NetPeer[0]->Stats();
+			const float Avg = St.Rollbacks > 0 ? (float)St.RollbackFrames / St.Rollbacks : 0.f;
+			Center += FString::Printf(TEXT("\nвы — игрок %d   задержка ввода %d\nоткат сейчас %d   средний %.2f   макс. %d\nожиданий %d   рассинхронов %d"),
+				UdpLocal + 1, Link.GetConfig().InputDelay, St.LastRollback, Avg, St.MaxRollback, St.Stalls, St.Desyncs);
+		}
+	}
+	else if (bNet && NetPeer[0] && NetPeer[1])
 	{
 		const Fc::RbStats& A = NetPeer[0]->Stats();
 		const Fc::RbStats& B = NetPeer[1]->Stats();
@@ -769,16 +964,20 @@ void AFightGameMode::RefreshHudText()
 	CenterText = FText::FromString(Center);
 
 	static const TCHAR* DummyNames[3] = { TEXT("игрок 2"), TEXT("стоит без блока"), TEXT("сидит, блок низа") };
+	static const TCHAR* AiNames[4] = { TEXT("человек"), TEXT("ИИ лёгкий"), TEXT("ИИ средний"), TEXT("ИИ сложный") };
 	static const TCHAR* BreakNames[4] = { TEXT("нет"), TEXT("кнопкой 1"), TEXT("кнопкой 2"), TEXT("1+2") };
 	HelpText = FText::FromString(FString::Printf(
 		TEXT("Игрок 1: WASD — движение, U I J K — 1 2 3 4, O — Кураж, Y — 1+2, H — 3+4      Игрок 2: геймпад (X Y A B, RB — Кураж)\n")
 		TEXT("[1] хитбоксы: %s   [2] сброс   [8] сброс к стене   [3] манекен: %s   [7] вырыв манекена: %s\n")
 		TEXT("[4] слот записи: %d (%d кадров)   [5] запись   [6] повтор   [9] режим: %s   [0] бойцы: %s — %s\n")
-		TEXT("[-] сеть с откатом: %s   [=] профиль сети: %s"),
+		TEXT("[-] сеть с откатом: %s   [=] профиль сети: %s\n")
+		TEXT("Бой: [Z] раундов: %d   [X] время: %s   [C] арена: %s   [V] соперник: %s"),
 		bShowHitboxes ? TEXT("вкл") : TEXT("выкл"), DummyNames[DummyMode], BreakNames[DummyBreakMode],
 		TapeSlot + 1, Tapes[TapeSlot].Num(), bVersus ? TEXT("бой") : TEXT("тренировка"),
 		*Lib(0).FighterName, *Lib(1).FighterName,
-		bNet ? TEXT("ВКЛ") : TEXT("выкл"), kNetPresets[NetProfile].Name));
+		bNet ? TEXT("ВКЛ") : TEXT("выкл"), kNetPresets[NetProfile].Name,
+		RoundsSetting, kTimeOptions[TimeSetting] > 0 ? *FString::Printf(TEXT("%d с"), kTimeOptions[TimeSetting]) : TEXT("без таймера"),
+		ArenaKind == 0 ? TEXT("закрытая") : TEXT("открытая"), AiNames[OpponentAI]));
 }
 
 // ---------------------------------------------------------------------------- демо (-FightDemo)

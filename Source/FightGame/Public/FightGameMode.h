@@ -5,8 +5,10 @@
 
 #include "CoreMinimal.h"
 #include "GameFramework/GameModeBase.h"
+#include "FightAI.h"
 #include "FightMoveLoader.h"
 #include "FightNetSim.h"
+#include "FightUdpLink.h"
 #include "FcRollback.h"
 #include "FcSim.h"
 #include "FightGameMode.generated.h"
@@ -61,6 +63,12 @@ private:
 	void SetupPlayers();
 	void ResetMatch(bool bAtWall = false);
 	void StepNetwork(uint32 In0, uint32 In1);
+	void StepUdp();
+	void StartUdpMatch();
+	void ApplyArena();
+	uint64 ComputeDataHash() const;
+	int32 RuleSeconds() const;
+	int32 RuleWins() const;
 	void ApplyNetProfile();
 	void HandleTrainingKeys();
 	void StepSimulation();
@@ -83,6 +91,25 @@ private:
 	double Accumulator = 0.0;
 	int32 MatchOverFrames = 0;
 	bool bVersus = false;
+
+	// --- настройки боя (ТЗ, разделы 5 и 8) ---
+	int32 RoundsSetting = 3;   // 1–5 раундов; побед для матча = раундов / 2 + 1
+	int32 TimeSetting = 2;     // индекс в списке: 30 / 45 / 60 / 99 секунд / без таймера
+	int32 ArenaKind = 0;       // 0 — закрытая со стенами, 1 — открытая
+	int32 OpponentAI = 0;      // 0 — человек, 1–3 — ИИ лёгкий / средний / сложный
+	FFightAI AI[2];
+	bool bBot = false;         // -FightBot: бойцами управляет ИИ (проверка без человека)
+	double QuitAtSeconds = 0.0;
+	double StartSeconds = 0.0;
+
+	// --- матч по сети: прямое UDP-соединение (-Host=порт / -Join=адрес:порт) ---
+	bool bUdp = false;
+	bool bUdpStarted = false;
+	int32 UdpLocal = 0;        // каким игроком мы играем: хозяин — 1-м, гость — 2-м
+	int32 UdpSyncSkips = 0;    // сколько тиков пропустили, чтобы соперник догнал
+	int32 UdpLastSkipTick = -1000;
+	int32 UdpLoggedCheckpoint = 0;
+	FFightUdpLink Link;
 
 	// --- тренировка ---
 	bool bShowHitboxes = true;
@@ -127,6 +154,7 @@ private:
 	UPROPERTY(Transient) TObjectPtr<AFighterActor> Fighters[2];
 	UPROPERTY(Transient) TObjectPtr<AFightCameraActor> FightCamera;
 	UPROPERTY(Transient) TObjectPtr<AFightPlayerController> Controllers[2];
+	UPROPERTY(Transient) TArray<TObjectPtr<AActor>> WallActors;
 
 	TSharedPtr<SFightTrainingHud> Hud;
 };

@@ -7,6 +7,6 @@ public class StrelkaTarget : TargetRules
 		Type = TargetType.Game;
 		DefaultBuildSettings = BuildSettingsVersion.V7;
 		IncludeOrderVersion = EngineIncludeOrderVersion.Unreal5_8;
-		ExtraModuleNames.AddRange(new string[] { "FightCore", "FightGame" });
+		ExtraModuleNames.AddRange(new string[] { "FightCore", "FightOnline", "FightGame" });
 	}
 }

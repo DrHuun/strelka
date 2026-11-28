@@ -8,7 +8,7 @@ public class FightGame : ModuleRules
 		PCHUsage = PCHUsageMode.UseExplicitOrSharedPCHs;
 		PublicDependencyModuleNames.AddRange(new string[]
 		{
-			"Core", "CoreUObject", "Engine", "InputCore", "EnhancedInput", "EngineSettings", "Slate", "SlateCore", "FightCore"
+			"Core", "CoreUObject", "Engine", "InputCore", "EnhancedInput", "EngineSettings", "Slate", "SlateCore", "FightCore", "FightOnline"
 		});
 	}
 }
