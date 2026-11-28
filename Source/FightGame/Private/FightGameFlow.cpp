@@ -2,6 +2,7 @@
 // а также сборка данных для боевого HUD. Всё управляется с клавиатуры и геймпада, мышь не нужна.
 #include "FightGameMode.h"
 #include "FightPlayerController.h"
+#include "FighterActor.h"
 #include "InputCoreTypes.h"
 #include "Misc/CommandLine.h"
 
@@ -122,7 +123,7 @@ void AFightGameMode::TickScreens()
 		MoveCursor(5);
 		if (MenuPressed(M_Ok))
 		{
-			if (Cursor <= 2) { PendingMode = Cursor; Screen = EScreen::Select; Cursor = 3; } // курсор сразу на «Начать»
+			if (Cursor <= 2) { PendingMode = Cursor; Screen = EScreen::Select; Cursor = 7; } // курсор сразу на «Начать»
 			else if (Cursor == 3) { Screen = EScreen::Settings; Cursor = 0; }
 			else FPlatformMisc::RequestExit(false);
 		}
@@ -142,12 +143,18 @@ void AFightGameMode::TickScreens()
 		break;
 
 	case EScreen::Select:
-		MoveCursor(4);
+		// строки: боец, костюм и цвет каждого игрока, затем арена и «Начать»
+		MoveCursor(8);
 		if (Step != 0 && NumFighters > 0)
 		{
-			if (Cursor == 0) FighterChoice[0] = Cycle(FighterChoice[0], NumFighters);
-			if (Cursor == 1) FighterChoice[1] = Cycle(FighterChoice[1], NumFighters);
-			if (Cursor == 2) ArenaKind = Cycle(ArenaKind, 3);
+			const int32 P = Cursor / 3;
+			if (Cursor < 6)
+			{
+				if (Cursor % 3 == 0) FighterChoice[P] = Cycle(FighterChoice[P], NumFighters);
+				if (Cursor % 3 == 1) OutfitChoice[P] = Cycle(OutfitChoice[P], AFighterActor::kNumOutfits);
+				if (Cursor % 3 == 2) ColorChoice[P] = Cycle(ColorChoice[P], AFighterActor::kNumColors);
+			}
+			if (Cursor == 6) ArenaKind = Cycle(ArenaKind, 3);
 		}
 		if (MenuPressed(M_Ok)) StartFight();
 		else if (MenuPressed(M_Back)) { Screen = EScreen::MainMenu; Cursor = PendingMode; }
@@ -184,7 +191,7 @@ void AFightGameMode::TickScreens()
 		if (MenuPressed(M_Ok))
 		{
 			if (Cursor == 0) { ResetMatch(false); Screen = EScreen::Fight; }
-			else if (Cursor == 1) { Screen = EScreen::Select; Cursor = 3; }
+			else if (Cursor == 1) { Screen = EScreen::Select; Cursor = 7; }
 			else { Screen = EScreen::MainMenu; Cursor = 0; }
 		}
 		break;
@@ -297,12 +304,15 @@ void AFightGameMode::BuildOverlay()
 			const FFightMoveLibrary& F = Lib(P);
 			const FString Who = (P == 1 && PendingMode == 2) ? FString::Printf(TEXT("Соперник (ИИ, %s)"), kAiTitles[AiLevelSetting])
 				: (P == 1 && PendingMode == 0 ? FString(TEXT("Манекен")) : FString::Printf(TEXT("Игрок %d"), P + 1));
-			Body += MenuRow(Cursor == P, Who, F.FighterName, true);
-			Body += FString::Printf(TEXT("          %s · %s · сложность %s · приёмов: %d\n\n"), *F.Style, *F.Archetype, *Stars(F.Difficulty), F.Set.Num);
+			Body += MenuRow(Cursor == P * 3, Who, F.FighterName, true);
+			Body += FString::Printf(TEXT("          %s · %s · сложность %s · приёмов: %d\n"), *F.Style, *F.Archetype, *Stars(F.Difficulty), F.Set.Num);
+			Body += MenuRow(Cursor == P * 3 + 1, TEXT("     костюм"), AFighterActor::OutfitName(F.FighterId, OutfitChoice[P]), true);
+			Body += MenuRow(Cursor == P * 3 + 2, TEXT("     цвет"), AFighterActor::ColorName(ColorChoice[P]), true);
+			Body += TEXT("\n");
 		}
-		Body += MenuRow(Cursor == 2, TEXT("Арена"), kArenaTitles[ArenaKind], true);
+		Body += MenuRow(Cursor == 6, TEXT("Арена"), kArenaTitles[ArenaKind], true);
 		Body += TEXT("\n");
-		Body += MenuRow(Cursor == 3, TEXT("НАЧАТЬ"));
+		Body += MenuRow(Cursor == 7, TEXT("НАЧАТЬ"));
 		break;
 	}
 
@@ -375,6 +385,22 @@ void AFightGameMode::BuildHudModel()
 	else HudModel.Timer = FText::FromString(TEXT("∞"));
 	HudModel.RoundText = FText::FromString(bVersus ? FString::Printf(TEXT("РАУНД %d"), State.Round) : FString(TEXT("ТРЕНИРОВКА")));
 	HudModel.Center = CenterText;
+
+	// Ведущий (раздел 11 ТЗ): реплики по фазам раунда.
+	FString Announce;
+	if (bFight && State.Phase == Fc::Ph_Intro)
+	{
+		static const TCHAR* Ordinals[5] = { TEXT("ПЕРВЫЙ"), TEXT("ВТОРОЙ"), TEXT("ТРЕТИЙ"), TEXT("ЧЕТВЁРТЫЙ"), TEXT("ПЯТЫЙ") };
+		const bool bGo = State.PhaseFrames >= State.IntroFrames - 35;
+		Announce = bGo ? FString(TEXT("ПОНЕСЛАСЬ!")) : FString::Printf(TEXT("РАУНД %s"), Ordinals[FMath::Clamp(State.Round - 1, 0, 4)]);
+	}
+	else if (bFight && State.Phase == Fc::Ph_RoundEnd)
+	{
+		const bool bTimeUp = State.RoundFrames > 0 && State.Timer <= 0 && State.F[0].Health > 0 && State.F[1].Health > 0;
+		const bool bPerfect = State.RoundWinner >= 0 && State.F[State.RoundWinner].Health >= Fc::kMaxHealth;
+		Announce = (State.RoundWinner < 0) ? TEXT("НИЧЬЯ!") : (bTimeUp ? TEXT("ВРЕМЯ ВЫШЛО!") : (bPerfect ? TEXT("ЧИСТАЯ ПОБЕДА!") : TEXT("НОКАУТ!")));
+	}
+	HudModel.Announce = FText::FromString(Announce);
 	HudModel.Help = HelpText;
 	HudModel.bDetail = bFight && !bVersus;   // в бою подробности не перекрывают бойцов
 	HudModel.bHelp = bFight && !bVersus;

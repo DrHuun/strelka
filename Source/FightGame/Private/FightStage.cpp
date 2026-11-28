@@ -178,6 +178,14 @@ void AFightGameMode::BuildScenery()
 		Flash->PointLightComponent->SetCastShadows(false);
 		HitFlashLight = Flash;
 	}
+	// искра удара: светлый шарик, который за десятую секунды раздувается и гаснет
+	{
+		TArray<TObjectPtr<AActor>> Tmp;
+		FStageKit SparkKit = Kit;
+		SparkKit.Out = &Tmp;
+		SparkActor = SparkKit.Shape(LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Sphere.Sphere")), FVector::ZeroVector, FVector(10.f, 10.f, 10.f), FLinearColor(4.f, 3.f, 1.5f));
+		if (SparkActor) SparkActor->SetActorHiddenInGame(true);
+	}
 	FogActor = GetWorld()->SpawnActor<AExponentialHeightFog>(FVector(0, 0, 0), FRotator::ZeroRotator);
 	if (FogActor) FogActor->GetComponent()->SetMobility(EComponentMobility::Movable);
 }
@@ -237,6 +245,14 @@ void AFightGameMode::TickEffects(float DeltaSeconds)
 		HitFlashLight->SetActorLocation(SparkLocation + FVector(0, 0, 10.f));
 		HitFlashLight->PointLightComponent->SetLightColor(HitFlashColor);
 		HitFlashLight->PointLightComponent->SetIntensity(HitFlashPower * Alpha * Alpha);
+	}
+
+	if (SparkActor)
+	{
+		const float T = 1.f - FMath::Clamp(HitFlashSeconds / 0.12f, 0.f, 1.f); // 0 — только что ударили, 1 — погасла
+		SparkActor->SetActorHiddenInGame(HitFlashSeconds <= 0.f);
+		SparkActor->SetActorLocation(SparkLocation);
+		SparkActor->SetActorScale3D(FVector(0.08f + 0.28f * T));
 	}
 
 	ScreenFlashAlpha = FMath::FInterpTo(ScreenFlashAlpha, 0.f, DeltaSeconds, 9.f);

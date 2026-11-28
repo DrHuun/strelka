@@ -24,8 +24,16 @@ public:
 	/** PlayerIndex: 0 — Мэнни, 1 — Куинн; цвет нужен заглушке. */
 	void SetupVisual(int32 PlayerIndex, const FLinearColor& InColor);
 
-	/** MatchFrame — номер кадра матча: по нему крутятся циклические анимации. Move — текущий приём или nullptr. */
-	void UpdateFromState(const Fc::Fighter& F, int32 MatchFrame, const Fc::MoveDef* Move);
+	/** Костюм (раздел 4 ТЗ: 3 костюма по 4 цвета). Собран из примитивов на костях манекена и краски. */
+	void SetCostume(const FString& FighterId, int32 Outfit, int32 ColorIndex);
+	static constexpr int32 kNumOutfits = 3;
+	static constexpr int32 kNumColors = 4;
+	static const TCHAR* OutfitName(const FString& FighterId, int32 Outfit);
+	static const TCHAR* ColorName(int32 ColorIndex);
+
+	/** MatchFrame — номер кадра матча: по нему крутятся циклические анимации. Move — текущий приём или nullptr.
+	 *  bHitFlash — бойца только что ударили (идёт хитстоп): он на мгновение светлеет. */
+	void UpdateFromState(const Fc::Fighter& F, int32 MatchFrame, const Fc::MoveDef* Move, bool bHitFlash = false);
 
 	bool HasMannequin() const { return bMannequin; }
 
@@ -41,6 +49,19 @@ private:
 	};
 
 	void UpdatePlaceholder(const Fc::Fighter& F);
+	void UpdateAccessories();
+	void ApplyPaint(bool bHitFlash);
+
+	struct FAccessory
+	{
+		FName Bone;
+		FVector Offset = FVector::ZeroVector; // в системе бойца: X — вперёд, Y — вправо, Z — вверх, см
+	};
+	TArray<FAccessory> Accessories;
+	UPROPERTY(Transient) TArray<TObjectPtr<UStaticMeshComponent>> AccessoryMeshes;
+	UPROPERTY(Transient) TArray<TObjectPtr<UMaterialInstanceDynamic>> PaintMaterials;
+	FLinearColor PaintColors[2] = { FLinearColor::White, FLinearColor::White };
+	bool bFlashApplied = false;
 	void UpdateMannequin(const Fc::Fighter& F, int32 MatchFrame, const Fc::MoveDef* Move);
 	/** Ставит позу: клип и время в нём. bLoop — время берётся по модулю длины клипа. */
 	void Pose(EClip Clip, float Seconds, bool bLoop);

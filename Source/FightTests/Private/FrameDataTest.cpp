@@ -484,6 +484,19 @@ bool FStrelkaFrameDataTest::RunTest(const FString& Parameters)
 		TestTrue(TEXT("после конца матча бой стоит"), S.Frame == FrameOver + 30 && S.F[1].Health == 0 && S.Phase == Fc::Ph_MatchOver && HashOver != 0);
 	}
 
+	// --- вступление раунда: бойцы стоят, ввод не принимается, таймер не идёт ---
+	{
+		Fc::MatchState S;
+		Fc::InitMatch(S, 800, 60, 2, 0, 80);
+		TestEqual(TEXT("вступление: раунд начинается с него"), S.Phase, (int32)Fc::Ph_Intro);
+		const int32 X0 = S.F[0].X;
+		for (int32 Frame = 1; Frame <= 79; ++Frame) Fc::Step(S, Data, Fc::In_Right | Fc::In_1, 0);
+		TestTrue(TEXT("вступление: боец не двигается и не бьёт"), S.F[0].X == X0 && S.F[0].LastMoveIdx < 0 && S.Phase == Fc::Ph_Intro);
+		TestEqual(TEXT("вступление: таймер стоит"), S.Timer, 60 * Fc::kTickRate);
+		for (int32 Frame = 0; Frame < 5; ++Frame) Fc::Step(S, Data, Fc::In_Right, 0);
+		TestTrue(TEXT("после вступления бой идёт"), S.Phase == Fc::Ph_Fight && S.F[0].X > X0 && S.Timer < 60 * Fc::kTickRate);
+	}
+
 	// --- время вышло: побеждает тот, у кого больше здоровья; при равенстве — ничья, очко обоим ---
 	{
 		Fc::MatchState S;

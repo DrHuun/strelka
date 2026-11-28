@@ -124,14 +124,14 @@ void AFighterActor::SetupVisual(int32 PlayerIndex, const FLinearColor& InColor)
 		// Анимацией управляем сами: один клип, время ставится вручную, сам он не проигрывается.
 		Mannequin->SetAnimationMode(EAnimationMode::AnimationSingleNode);
 		Mannequin->SetVisibility(true);
-		// цвет игрока — в краске манекена (параметр «Paint Tint» его материала)
+		// краска манекена (параметр «Paint Tint» его материала): её задаёт костюм
+		PaintMaterials.Reset();
 		for (int32 Slot = 0; Slot < Mannequin->GetNumMaterials(); ++Slot)
 		{
-			if (UMaterialInstanceDynamic* Paint = Mannequin->CreateDynamicMaterialInstance(Slot))
-			{
-				Paint->SetVectorParameterValue(TEXT("Paint Tint"), BaseColor);
-			}
+			PaintMaterials.Add(Mannequin->CreateDynamicMaterialInstance(Slot));
 		}
+		PaintColors[0] = PaintColors[1] = BaseColor;
+		ApplyPaint(false);
 		Body->SetVisibility(false);
 		Head->SetVisibility(false);
 		Nose->SetVisibility(false);
@@ -156,13 +156,155 @@ void AFighterActor::Pose(EClip Clip, float Seconds, bool bLoop)
 	Mannequin->SetPosition(FMath::Clamp(Time, 0.f, FMath::Max(Length - 0.001f, 0.f)), false);
 }
 
-void AFighterActor::UpdateFromState(const Fc::Fighter& F, int32 MatchFrame, const Fc::MoveDef* Move)
+// ---------------------------------------------------------------- костюмы
+
+namespace
+{
+	struct FPalette { const TCHAR* Name; FLinearColor Primary; FLinearColor Secondary; };
+	const FPalette kPalettes[AFighterActor::kNumColors] = {
+		{ TEXT("синий с белым"),    FLinearColor(0.03f, 0.16f, 0.75f), FLinearColor(0.85f, 0.85f, 0.85f) },
+		{ TEXT("красный с чёрным"), FLinearColor(0.75f, 0.05f, 0.04f), FLinearColor(0.03f, 0.03f, 0.03f) },
+		{ TEXT("зелёный с белым"),  FLinearColor(0.03f, 0.35f, 0.12f), FLinearColor(0.85f, 0.85f, 0.85f) },
+		{ TEXT("чёрный с золотом"), FLinearColor(0.03f, 0.03f, 0.035f), FLinearColor(0.85f, 0.62f, 0.08f) },
+	};
+
+	enum EShape { Sh_Cube, Sh_Cylinder, Sh_Sphere };
+	enum EPaint { Pt_Primary, Pt_Secondary, Pt_Dark, Pt_Light, Pt_Leather };
+
+	struct FPiece { const TCHAR* Bone; EShape Shape; FVector Offset; FVector SizeCm; EPaint Paint; };
+	// Torso — чем окрашен корпус (второй слот материала манекена); конечности и голова — основным цветом.
+	struct FOutfit { const TCHAR* Name; EPaint Torso; TArray<FPiece> Pieces; };
+
+	// Кости манекена Unreal: head, pelvis, hand_l / hand_r. Крупные коробки на корпусе смотрелись хуже,
+	// чем ничего, поэтому костюмы различаются окраской и мелкими аксессуарами.
+	const TArray<FOutfit>& OutfitsFor(const FString& FighterId)
+	{
+		static const TArray<FOutfit> Sanya = {
+			{ TEXT("спортивный костюм и кепка"), Pt_Secondary, {
+				{ TEXT("head"), Sh_Cylinder, FVector(0, 0, 11.5f), FVector(21, 21, 7), Pt_Primary },   // кепка
+				{ TEXT("head"), Sh_Cube,     FVector(13, 0, 9), FVector(11, 16, 1.5f), Pt_Primary },   // козырёк
+				{ TEXT("hand_l"), Sh_Sphere, FVector(0, 0, 0), FVector(12, 12, 12), Pt_Light },        // бинты
+				{ TEXT("hand_r"), Sh_Sphere, FVector(0, 0, 0), FVector(12, 12, 12), Pt_Light } } },
+			{ TEXT("кожанка"), Pt_Leather, {
+				{ TEXT("pelvis"), Sh_Cylinder, FVector(0, 0, 4), FVector(30, 34, 4), Pt_Dark } } },    // ремень
+			{ TEXT("зимний: тёмная куртка и шапка"), Pt_Dark, {
+				{ TEXT("head"), Sh_Sphere, FVector(-1, 0, 8), FVector(23, 23, 14), Pt_Secondary } } }, // вязаная шапка
+		};
+		static const TArray<FOutfit> Tamara = {
+			{ TEXT("рыночная: фартук и косынка"), Pt_Light, {
+				{ TEXT("head"), Sh_Sphere, FVector(-2, 0, 8), FVector(23, 24, 13), Pt_Primary } } },   // косынка
+			{ TEXT("самбовка с поясом"), Pt_Primary, {
+				{ TEXT("pelvis"), Sh_Cylinder, FVector(0, 0, 6), FVector(31, 35, 5), Pt_Secondary } } },// пояс
+			{ TEXT("зимняя: тёмная куртка и шапка"), Pt_Dark, {
+				{ TEXT("head"), Sh_Sphere, FVector(-1, 0, 8), FVector(24, 24, 15), Pt_Secondary } } },
+		};
+		return FighterId == TEXT("TAM") ? Tamara : Sanya;
+	}
+}
+
+const TCHAR* AFighterActor::OutfitName(const FString& FighterId, int32 Outfit)
+{
+	const TArray<FOutfit>& List = OutfitsFor(FighterId);
+	return List[FMath::Clamp(Outfit, 0, List.Num() - 1)].Name;
+}
+
+const TCHAR* AFighterActor::ColorName(int32 ColorIndex)
+{
+	return kPalettes[FMath::Clamp(ColorIndex, 0, kNumColors - 1)].Name;
+}
+
+void AFighterActor::SetCostume(const FString& FighterId, int32 Outfit, int32 ColorIndex)
+{
+	const FPalette& Palette = kPalettes[FMath::Clamp(ColorIndex, 0, kNumColors - 1)];
+	const TArray<FOutfit>& Outfits = OutfitsFor(FighterId);
+	const FOutfit& Chosen = Outfits[FMath::Clamp(Outfit, 0, Outfits.Num() - 1)];
+	auto PaintOf = [&Palette](EPaint Paint)
+	{
+		switch (Paint)
+		{
+		case Pt_Secondary: return Palette.Secondary;
+		case Pt_Dark:      return FLinearColor(0.03f, 0.03f, 0.035f);
+		case Pt_Light:     return FLinearColor(0.85f, 0.83f, 0.78f);
+		case Pt_Leather:   return FLinearColor(0.09f, 0.05f, 0.03f);
+		default:           return Palette.Primary;
+		}
+	};
+	PaintColors[0] = Palette.Primary;
+	PaintColors[1] = PaintOf(Chosen.Torso);
+	BaseColor = Palette.Primary;
+	if (Material) Material->SetVectorParameterValue(TEXT("Color"), BaseColor); // заглушка красится основным цветом
+	ApplyPaint(false);
+
+	for (UStaticMeshComponent* Old : AccessoryMeshes)
+	{
+		if (Old) Old->DestroyComponent();
+	}
+	AccessoryMeshes.Reset();
+	Accessories.Reset();
+	if (!bMannequin) return; // на цилиндр одежду не надеть
+
+	static const TCHAR* ShapePaths[3] = { TEXT("/Engine/BasicShapes/Cube.Cube"), TEXT("/Engine/BasicShapes/Cylinder.Cylinder"), TEXT("/Engine/BasicShapes/Sphere.Sphere") };
+	UMaterialInterface* Parent = LoadObject<UMaterialInterface>(nullptr, TEXT("/Engine/BasicShapes/BasicShapeMaterial.BasicShapeMaterial"));
+	for (const FPiece& Piece : Chosen.Pieces)
+	{
+		UStaticMeshComponent* Part = NewObject<UStaticMeshComponent>(this);
+		Part->SetStaticMesh(LoadObject<UStaticMesh>(nullptr, ShapePaths[Piece.Shape]));
+		Part->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+		Part->SetGenerateOverlapEvents(false);
+		Part->SetupAttachment(Root);
+		Part->RegisterComponent();
+		Part->SetWorldScale3D(Piece.SizeCm / 100.f);
+		if (Parent)
+		{
+			UMaterialInstanceDynamic* Paint = UMaterialInstanceDynamic::Create(Parent, this);
+			Paint->SetVectorParameterValue(TEXT("Color"), PaintOf(Piece.Paint));
+			Part->SetMaterial(0, Paint);
+		}
+		AccessoryMeshes.Add(Part);
+		FAccessory& Slot = Accessories.AddDefaulted_GetRef();
+		Slot.Bone = FName(Piece.Bone);
+		Slot.Offset = Piece.Offset;
+	}
+}
+
+void AFighterActor::ApplyPaint(bool bHitFlash)
+{
+	bFlashApplied = bHitFlash;
+	for (int32 Slot = 0; Slot < PaintMaterials.Num(); ++Slot)
+	{
+		if (!PaintMaterials[Slot]) continue;
+		const FLinearColor Color = PaintColors[FMath::Min(Slot, 1)];
+		PaintMaterials[Slot]->SetVectorParameterValue(TEXT("Paint Tint"), bHitFlash ? FMath::Lerp(Color, FLinearColor::White, 0.75f) : Color);
+	}
+}
+
+// Одежда следует за костями: положение — от кости, ориентация — от корпуса бойца (включая лежание).
+void AFighterActor::UpdateAccessories()
+{
+	if (Accessories.Num() == 0) return;
+	Mannequin->RefreshBoneTransforms(); // поза только что выставлена — кости нужны уже в этом кадре
+	const FQuat Basis = Mannequin->GetComponentQuat() * FRotator(0.f, 90.f, 0.f).Quaternion();
+	const FVector Squash = Mannequin->GetRelativeScale3D();
+	for (int32 I = 0; I < Accessories.Num(); ++I)
+	{
+		if (!AccessoryMeshes[I]) continue;
+		const FVector Bone = Mannequin->GetSocketLocation(Accessories[I].Bone);
+		AccessoryMeshes[I]->SetWorldLocationAndRotation(Bone + Basis.RotateVector(Accessories[I].Offset * Squash), Basis);
+	}
+}
+
+void AFighterActor::UpdateFromState(const Fc::Fighter& F, int32 MatchFrame, const Fc::MoveDef* Move, bool bHitFlash)
 {
 	// Поворот считается из единичного вектора симуляции; float здесь можно — это только картинка.
 	const float Yaw = FMath::RadiansToDegrees(FMath::Atan2((float)F.FaceY, (float)F.FaceX));
 	SetActorLocationAndRotation(ToWorld(F.X, F.Y, F.Z), FRotator(0.f, Yaw, 0.f));
 
-	if (bMannequin) UpdateMannequin(F, MatchFrame, Move);
+	if (bMannequin)
+	{
+		UpdateMannequin(F, MatchFrame, Move);
+		UpdateAccessories();
+		if (bHitFlash != bFlashApplied) ApplyPaint(bHitFlash);
+	}
 	else UpdatePlaceholder(F);
 }
 

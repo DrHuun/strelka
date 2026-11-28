@@ -91,6 +91,13 @@ void SFightTrainingHud::Construct(const FArguments& InArgs)
 					]
 				]
 
+				// реплика ведущего — крупно по центру
+				+ SOverlay::Slot().HAlign(HAlign_Center).VAlign(VAlign_Center).Padding(0.f, 0.f, 0.f, 160.f)
+				[
+					SNew(STextBlock).Font(FCoreStyle::GetDefaultFontStyle("Bold", 54)).ColorAndOpacity(kGold).ShadowOffset(FVector2D(3.f, 3.f))
+					.Text_Lambda([Mode]() { return Read<FText>(Mode, FText::GetEmpty(), [](const AFightGameMode::FHudModel& H) { return H.Announce; }); })
+				]
+
 				// счётчики комбо по бокам
 				+ SOverlay::Slot().HAlign(HAlign_Left).VAlign(VAlign_Center).Padding(40.f, 0.f)
 				[

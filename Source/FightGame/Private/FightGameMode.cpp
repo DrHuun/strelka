@@ -33,6 +33,7 @@ namespace
 	const int32 kMatchOverFrames = 300;      // сколько висит итог матча перед новым
 	const int32 kArenaHalfMm = 8000;         // закрытая арена 16 x 16 м (ТЗ: 16–24 м)
 	const int32 kArena2HalfMm = 11000;       // вторая зона после разрушения: 22 x 22 м
+	const int32 kIntroFrames = 100;          // вступление раунда: «Раунд N» и «Понеслась!»
 	const int32 kWallResetOffsetMm = 6450;   // «сброс к стене»: игрок 2 в 25 см от правой стены
 	const int32 kTimeOptions[] = { 30, 45, 60, 99, 0 }; // секунд на раунд; 0 — без таймера
 
@@ -190,6 +191,8 @@ void AFightGameMode::BeginPlay()
 	bBot = FParse::Param(FCommandLine::Get(), TEXT("FightBot"));
 	FParse::Value(FCommandLine::Get(), TEXT("Arena="), ArenaKind); // 0 / 1 / 2
 	ArenaKind = FMath::Clamp(ArenaKind, 0, 2);
+	int32 OutfitArg = 0;
+	if (FParse::Value(FCommandLine::Get(), TEXT("Outfit="), OutfitArg)) OutfitChoice[0] = OutfitChoice[1] = FMath::Clamp(OutfitArg, 0, 2); // costume at start: 0 / 1 / 2
 	StartSeconds = FPlatformTime::Seconds();
 	float QuitAfter = 0.f;
 	if (FParse::Value(FCommandLine::Get(), TEXT("FightQuitAfter="), QuitAfter)) QuitAtSeconds = StartSeconds + QuitAfter;
@@ -420,7 +423,9 @@ void AFightGameMode::ResetMatch(bool bAtWall)
 	// Тренировка: без таймера, раунды бесконечные. Бой: 60 секунд, до 2 побед (раздел 5 ТЗ).
 	ApplyArena();
 	// «сброс к стене»: у закрытой арены — к разрушаемой стене, у «Живого круга» — к толпе
-	Fc::InitMatch(State, Fc::kStartDistance, RuleSeconds(), RuleWins(), bAtWall ? (ArenaKind == 2 ? kWallResetOffsetMm + 400 : kWallResetOffsetMm) : 0);
+	// В бою у каждого раунда есть вступление (реплика ведущего), в тренировке и проверочных прогонах — нет.
+	const int32 Intro = (bVersus && !bBot && !bDemo) ? kIntroFrames : 0;
+	Fc::InitMatch(State, Fc::kStartDistance, RuleSeconds(), RuleWins(), bAtWall ? (ArenaKind == 2 ? kWallResetOffsetMm + 400 : kWallResetOffsetMm) : 0, Intro);
 	AI[0].Reset(0xA11CE000u + (uint32)State.Frame, bBot ? 3 : 2);
 	AI[1].Reset(0xB0B00000u + (uint32)FighterChoice[1], bBot ? 3 : FMath::Max(OpponentAI, 1));
 	if (bNet)
@@ -837,6 +842,21 @@ void AFightGameMode::ObserveFrameData()
 	}
 }
 
+// Костюм бойца меняется на экране выбора; актор перекрашивается только когда выбор изменился.
+void AFightGameMode::ApplyCostumes()
+{
+	for (int32 I = 0; I < 2; ++I)
+	{
+		if (!Fighters[I]) continue;
+		int32* Applied = CostumeApplied[I];
+		if (Applied[0] == FighterChoice[I] && Applied[1] == OutfitChoice[I] && Applied[2] == ColorChoice[I]) continue;
+		Applied[0] = FighterChoice[I];
+		Applied[1] = OutfitChoice[I];
+		Applied[2] = ColorChoice[I];
+		Fighters[I]->SetCostume(Lib(I).FighterId, OutfitChoice[I], ColorChoice[I]);
+	}
+}
+
 void AFightGameMode::UpdateActors(float DeltaSeconds, bool bSnapCamera)
 {
 	for (int32 I = 0; I < 2; ++I)
@@ -845,8 +865,13 @@ void AFightGameMode::UpdateActors(float DeltaSeconds, bool bSnapCamera)
 		const Fc::Fighter& F = State.F[I];
 		const Fc::MoveSet& Set = Lib(I).Set;
 		const Fc::MoveDef* Move = (F.State == Fc::St_Attack && F.MoveIdx >= 0 && F.MoveIdx < Set.Num) ? &Set.Moves[F.MoveIdx] : nullptr;
-		Fighters[I]->UpdateFromState(F, State.Frame, Move);
+		// боец светлеет на время хитстопа, если ударили его
+		const bool bHitFlash = State.Hitstop > 0 && State.EventFrame >= State.Frame - 20 && State.EventAttacker == 1 - I
+			&& (State.EventResult == Fc::Hr_Hit || State.EventResult == Fc::Hr_Counter);
+		Fighters[I]->UpdateFromState(F, State.Frame, Move, bHitFlash);
 	}
+
+	ApplyCostumes();
 
 	// Какая зона арены сейчас видна — читается из состояния симуляции.
 	const bool bZone1 = (ArenaKind == 0 && State.Zone == 0);

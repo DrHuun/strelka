@@ -49,6 +49,7 @@ public:
 		FText RoundText;
 		FText Combo[2];
 		FText Center;
+		FText Announce;                     // крупная реплика ведущего: «Раунд первый — понеслась!», «Нокаут!»
 		FText Detail[2];                    // подробности тренировки под полосами
 		FText Help;
 		bool bDetail = false;
@@ -169,6 +170,10 @@ private:
 	Fc::ArenaDef Arena2;       // вторая зона закрытой арены — после разрушения стены
 	FFightRoster Roster;
 	int32 FighterChoice[2] = { 0, 0 };
+	int32 OutfitChoice[2] = { 0, 0 };
+	int32 ColorChoice[2] = { 0, 1 };    // у игроков по умолчанию разные цвета
+	int32 CostumeApplied[2][3] = { { -1, -1, -1 }, { -1, -1, -1 } };
+	void ApplyCostumes();
 	double Accumulator = 0.0;
 	int32 MatchOverFrames = 0;
 	bool bVersus = false;
@@ -245,6 +250,7 @@ private:
 	UPROPERTY(Transient) TObjectPtr<class ASkyLight> SkyActor;
 	UPROPERTY(Transient) TObjectPtr<class AExponentialHeightFog> FogActor;
 	UPROPERTY(Transient) TObjectPtr<class APointLight> HitFlashLight;
+	UPROPERTY(Transient) TObjectPtr<AActor> SparkActor;
 	UPROPERTY(Transient) TObjectPtr<class UMaterialInstanceDynamic> FloorMaterial;
 
 	TSharedPtr<SFightTrainingHud> Hud;

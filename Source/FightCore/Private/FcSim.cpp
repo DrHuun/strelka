@@ -43,7 +43,7 @@ namespace Fc
 	static void StartRound(MatchState& S)
 	{
 		S.Round++;
-		S.Phase = Ph_Fight;
+		S.Phase = (S.IntroFrames > 0) ? Ph_Intro : Ph_Fight;
 		S.PhaseFrames = 0;
 		S.Timer = S.RoundFrames;
 		S.Hitstop = 0;
@@ -52,13 +52,14 @@ namespace Fc
 		ResetFighter(S, S.F[1], 1);
 	}
 
-	void InitMatch(MatchState& S, int32_t DistanceMm, int32_t RoundSeconds, int32_t RoundsToWin, int32_t OffsetX)
+	void InitMatch(MatchState& S, int32_t DistanceMm, int32_t RoundSeconds, int32_t RoundsToWin, int32_t OffsetX, int32_t IntroFrames)
 	{
 		std::memset(&S, 0, sizeof(MatchState));
 		S.RoundFrames = RoundSeconds * kTickRate;
 		S.RoundsToWin = RoundsToWin;
 		S.StartDistance = DistanceMm;
 		S.StartOffsetX = OffsetX;
+		S.IntroFrames = IntroFrames;
 		S.MatchWinner = -1;
 		StartRound(S);
 	}
@@ -1268,7 +1269,16 @@ namespace Fc
 			S.Freeze--; // вставка разрушения: стоит всё, включая таймер раунда
 			return;
 		}
-		if (S.Phase == Ph_RoundEnd)
+		if (S.Phase == Ph_Intro)
+		{
+			// вступление: бойцы стоят в стойке (ввод уже обнулён), таймер раунда ещё не пошёл
+			if (++S.PhaseFrames >= S.IntroFrames)
+			{
+				S.Phase = Ph_Fight;
+				S.PhaseFrames = 0;
+			}
+		}
+		else if (S.Phase == Ph_RoundEnd)
 		{
 			TickRoundEnd(S);
 			if (S.Phase != Ph_RoundEnd) return; // начался новый раунд или матч закончен

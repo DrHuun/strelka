@@ -153,7 +153,8 @@ namespace Fc
 	};
 	// Из какого положения выполняется приём: стоя, из полного приседа, при вставании, лёжа.
 	enum EStance : int32_t { Sn_Stand, Sn_FullCrouch, Sn_WhileStanding, Sn_Grounded };
-	enum EPhase : int32_t { Ph_Fight, Ph_RoundEnd, Ph_MatchOver };
+	// Ph_Intro — вступление раунда: бойцы стоят, ввод не принимается, таймер не идёт.
+	enum EPhase : int32_t { Ph_Fight, Ph_RoundEnd, Ph_MatchOver, Ph_Intro };
 
 	struct Vec3 { int32_t X, Y, Z; };
 	struct Capsule { Vec3 A, B; int32_t R; };
