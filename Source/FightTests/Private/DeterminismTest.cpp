@@ -63,23 +63,20 @@ namespace
 	}
 }
 
-IMPLEMENT_SIMPLE_AUTOMATION_TEST(FStrelkaDeterminismTest, "Strelka.FightCore.Determinism",
-	EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::EngineFilter)
-
-bool FStrelkaDeterminismTest::RunTest(const FString& Parameters)
+namespace
 {
+	bool RunDeterminism(FAutomationTestBase& Test, int32 NumTapes, int32 FramesPerTape)
+	{
 	FWorld World;
 	TArray<FString> Errors;
 	if (!World.Load(Errors))
 	{
-		AddError(TEXT("Не загрузился ростер"));
+		Test.AddError(TEXT("Не загрузился ростер"));
 		return false;
 	}
-	for (const FString& E : Errors) AddError(E);
+	for (const FString& E : Errors) Test.AddError(E);
 	const int32 NumFighters = World.Roster.Fighters.Num();
 
-	const int32 NumTapes = 200;
-	const int32 FramesPerTape = 90 * 60; // полторы минуты боя
 	int32 Mismatches = 0;
 	FRunStats Total;
 	uint64 LastHash = 0;
@@ -101,12 +98,12 @@ bool FStrelkaDeterminismTest::RunTest(const FString& Parameters)
 		if (A != B)
 		{
 			++Mismatches;
-			AddError(FString::Printf(TEXT("Запись %d: повторный прогон дал другой хэш"), M));
+			Test.AddError(FString::Printf(TEXT("Запись %d: повторный прогон дал другой хэш"), M));
 		}
 		if (A != C)
 		{
 			++Mismatches;
-			AddError(FString::Printf(TEXT("Запись %d: прогон с откатами дал другой хэш (состояние восстанавливается не полностью)"), M));
+			Test.AddError(FString::Printf(TEXT("Запись %d: прогон с откатами дал другой хэш (состояние восстанавливается не полностью)"), M));
 		}
 		Total.Hits += StatsA.Hits;
 		Total.Rounds += StatsA.Rounds;
@@ -118,11 +115,11 @@ bool FStrelkaDeterminismTest::RunTest(const FString& Parameters)
 	}
 
 	// Тест не должен быть пустым: в записях обязаны случаться удары, раунды и законченные матчи.
-	TestTrue(TEXT("в записях есть попадания"), Total.Hits > NumTapes);
-	TestTrue(TEXT("в записях есть смены раундов"), Total.Rounds > 0);
-	TestTrue(TEXT("в записях есть законченные матчи"), Total.Matches > 0);
-	TestTrue(TEXT("в записях есть подъёмы и перекаты"), Total.GroundFrames > 0);
-	TestEqual(TEXT("расхождений хэша"), Mismatches, 0);
+	Test.TestTrue(TEXT("в записях есть попадания"), Total.Hits > NumTapes);
+	Test.TestTrue(TEXT("в записях есть смены раундов"), Total.Rounds > 0);
+	Test.TestTrue(TEXT("в записях есть законченные матчи"), Total.Matches > 0);
+	Test.TestTrue(TEXT("в записях есть подъёмы и перекаты"), Total.GroundFrames > 0);
+	Test.TestEqual(TEXT("расхождений хэша"), Mismatches, 0);
 
 	// Цена сохранения состояния (цель ТЗ — меньше 0,1 мс).
 	Fc::MatchState S, Copy;
@@ -135,10 +132,29 @@ bool FStrelkaDeterminismTest::RunTest(const FString& Parameters)
 		Fc::SaveState(S, Copy);
 	}
 	const double SaveMs = (FPlatformTime::Seconds() - T0) * 1000.0 / Reps;
-	TestTrue(TEXT("сохранение состояния быстрее 0,1 мс"), SaveMs < 0.1 && Copy.Frame == Reps - 1);
+	Test.TestTrue(TEXT("сохранение состояния быстрее 0,1 мс"), SaveMs < 0.1 && Copy.Frame == Reps - 1);
 
-	AddInfo(FString::Printf(TEXT("Записей: %d x %d кадров, сверок хэша: %d на прогон. Событий попаданий: %d, раундов: %d, матчей: %d, вмазок: %d, кадров Подкрута: %d, кадров подъёма/переката: %d. sizeof(MatchState) = %d байт, сохранение = %.6f мс. Хэш последней записи: %016llX"),
+	Test.AddInfo(FString::Printf(TEXT("Записей: %d x %d кадров, сверок хэша: %d на прогон. Событий попаданий: %d, раундов: %d, матчей: %d, вмазок: %d, кадров Подкрута: %d, кадров подъёма/переката: %d. sizeof(MatchState) = %d байт, сохранение = %.6f мс. Хэш последней записи: %016llX"),
 		NumTapes, FramesPerTape, FramesPerTape / 60, Total.Hits, Total.Rounds, Total.Matches, Total.WallSplats, Total.SpinFrames, Total.GroundFrames,
 		(int32)sizeof(Fc::MatchState), SaveMs, LastHash));
 	return true;
+}
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FStrelkaDeterminismTest, "Strelka.FightCore.Determinism",
+	EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::EngineFilter)
+
+bool FStrelkaDeterminismTest::RunTest(const FString& Parameters)
+{
+	return RunDeterminism(*this, 200, 90 * 60); // полторы минуты боя на запись
+}
+
+// Критерий приёмки раздела 19: 10 000 записанных матчей воспроизводятся с совпадением хэша в 100% случаев.
+// Каждая запись — минута боя по боевым правилам; прогоняется дважды и третий раз с откатами.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FStrelkaDeterminism10kTest, "Strelka.Acceptance.Determinism10k",
+	EAutomationTestFlags_ApplicationContextMask | EAutomationTestFlags::EngineFilter)
+
+bool FStrelkaDeterminism10kTest::RunTest(const FString& Parameters)
+{
+	return RunDeterminism(*this, 10000, 60 * 60);
 }

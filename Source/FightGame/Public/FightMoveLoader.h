@@ -13,6 +13,9 @@ struct FIGHTGAME_API FFightMoveLibrary
 	TArray<FString> Ids;
 	FString FighterId;
 	FString FighterName;
+	FString Style;
+	FString Archetype;
+	int32 Difficulty = 1;
 
 	FFightMoveLibrary() { ResetSet(); }
 

@@ -1,3 +1,3 @@
-﻿Id,Name,File,DamageTakenPct,WalkFwd,WalkBack,Notes
-SAN,Саня,Sanya,100,30,24,Универсал. Бокс
-TAM,Тамара,Tamara,100,26,21,Грэпплер. Самбо: цепной и командный броски
+﻿Id,Name,File,DamageTakenPct,WalkFwd,WalkBack,Style,Archetype,Difficulty,Notes
+SAN,Саня,Sanya,100,30,24,Бокс,"Универсал, давление",1,Главный герой. Быстрые наказания
+TAM,Тамара,Tamara,100,26,21,Самбо,Грэпплер,2,Цепной и командный броски

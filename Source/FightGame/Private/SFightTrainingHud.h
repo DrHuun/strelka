@@ -1,4 +1,5 @@
-// Экран тренировки на Slate: полосы здоровья, кадр приёма, фреймдата последнего приёма.
+// Экран игры на Slate (ТЗ, раздел 12): боевой HUD и экраны поверх него — меню, настройки,
+// выбор бойца, пауза с мувлистом, итоги. Виджет только читает модель, собранную режимом игры.
 // Slate, а не Canvas: шрифт по умолчанию умеет кириллицу, и не нужен ни один .uasset.
 #pragma once
 
@@ -18,6 +19,7 @@ public:
 
 private:
 	TSharedRef<SWidget> MakePlayerPanel(int32 Player);
+	TSharedRef<SWidget> MakeOverlay();
 
 	TWeakObjectPtr<AFightGameMode> GameMode;
 };

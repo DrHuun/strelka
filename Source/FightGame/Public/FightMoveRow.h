@@ -91,5 +91,9 @@ struct FFightFighterRow : public FTableRowBase
 	UPROPERTY(EditAnywhere, Category = "Fighter") int32 DamageTakenPct = 100;
 	UPROPERTY(EditAnywhere, Category = "Fighter") int32 WalkFwd = 30;
 	UPROPERTY(EditAnywhere, Category = "Fighter") int32 WalkBack = 24;
+	UPROPERTY(EditAnywhere, Category = "Fighter") FString Style;
+	UPROPERTY(EditAnywhere, Category = "Fighter") FString Archetype;
+	/** 1 - for beginners, 3 - for experts (section 4). */
+	UPROPERTY(EditAnywhere, Category = "Fighter") int32 Difficulty = 1;
 	UPROPERTY(EditAnywhere, Category = "Fighter") FString Notes;
 };

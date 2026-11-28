@@ -23,6 +23,10 @@ public:
 	/** Сырой кадр ввода: экранные направления + кнопки. Макросы 1+2 и 3+4 уже раскрыты. */
 	uint32 PollInputMask() const;
 
+	/** Когда движок получил последнее нажатие клавиши или кнопки (для замера задержки ввода). */
+	virtual bool InputKey(const FInputKeyEventArgs& Params) override;
+	double LastPressSeconds = 0.0;
+
 private:
 	enum EAction { A_Up, A_Down, A_Left, A_Right, A_1, A_2, A_3, A_4, A_K, A_12, A_34, A_Num };
 

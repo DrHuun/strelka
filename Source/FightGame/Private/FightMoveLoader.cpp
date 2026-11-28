@@ -225,6 +225,9 @@ bool FFightRoster::Load(TArray<FString>& OutErrors)
 		FFightMoveLibrary& Lib = Fighters.AddDefaulted_GetRef();
 		Lib.FighterId = Pair.Key.ToString();
 		Lib.FighterName = Row.Name;
+		Lib.Style = Row.Style;
+		Lib.Archetype = Row.Archetype;
+		Lib.Difficulty = Row.Difficulty;
 		Lib.Set.DamageTakenPct = Row.DamageTakenPct;
 		Lib.Set.WalkFwd = Row.WalkFwd;
 		Lib.Set.WalkBack = Row.WalkBack;

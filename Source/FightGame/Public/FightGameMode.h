@@ -38,6 +38,31 @@ public:
 	FText GetCenterText() const { return CenterText; }
 	FText GetHelpText() const { return HelpText; }
 
+	/** Всё, что рисует экран (раздел 12 ТЗ). Собирается раз в кадр; виджет только читает. */
+	struct FHudModel
+	{
+		float Health[2] = { 1.f, 1.f };
+		float Kurazh[2] = { 1.f, 1.f };     // 1 — готов, доля — идёт, 0 — потрачен
+		bool bKurazhActive[2] = { false, false };
+		FText Name[2];
+		FText Timer;
+		FText RoundText;
+		FText Combo[2];
+		FText Center;
+		FText Detail[2];                    // подробности тренировки под полосами
+		FText Help;
+		bool bDetail = false;
+		bool bHelp = false;
+		// экраны поверх боя: меню, настройки, выбор бойца, пауза, итоги
+		bool bOverlay = false;
+		FText OverlayTitle;
+		FText OverlayBody;
+		FText OverlayFooter;
+		TArray<FText> MoveColumns;          // мувлист в паузе: столбцы таблицы
+		float Scale = 1.f;                  // масштаб HUD, 0.8–1.2
+	};
+	const FHudModel& GetHud() const { return HudModel; }
+
 private:
 	/** Что последний раз получилось у приёма игрока — мерится наблюдением за состоянием, симуляцию не трогает. */
 	struct FLastUse
@@ -79,6 +104,45 @@ private:
 	FString DescribePlayer(int32 Player) const;
 	uint32 DemoInput(int32 Player) const;
 	void TickDemo();
+
+	// --- экраны: меню, настройки, выбор бойца, пауза, итоги (FightGameFlow.cpp) ---
+	enum class EScreen : uint8 { MainMenu, Settings, Select, Fight, Pause, Results };
+	enum EMenuKey { M_Up, M_Down, M_Left, M_Right, M_Ok, M_Back, M_Pause };
+	struct FMatchStats
+	{
+		int32 Damage[2] = { 0, 0 };
+		int32 MaxCombo[2] = { 0, 0 };
+		int32 Counters[2] = { 0, 0 };
+		int32 Throws[2] = { 0, 0 };
+		int32 Breaks[2] = { 0, 0 };
+		int32 Walls[2] = { 0, 0 };
+	};
+	bool MenuPressed(EMenuKey Key) const;
+	void TickScreens();
+	void StartFight();
+	void BuildHudModel();
+	void BuildOverlay();
+	void BuildMoveList();
+	void CollectStats();
+
+	EScreen Screen = EScreen::MainMenu;
+	int32 Cursor = 0;
+	int32 PendingMode = 0;     // 0 — тренировка, 1 — бой вдвоём, 2 — бой против ИИ
+	int32 AiLevelSetting = 2;
+	int32 HudScalePct = 100;   // 80–120
+	int32 MoveFilter = 0;
+	int32 MovePlayer = 0;
+	int32 ResultFrames = 0;
+	int32 StatsSeenEvents = 0;
+	bool bLatencyLog = false;
+	double ShotAtSeconds = 0.0; // -FightShot=N: screenshot N seconds after start (for checking screens without a person)
+	FString ShotName;
+	int32 LatencySeenStart = -1;
+	// задержка ввода: от момента, когда движок получил нажатие, до первого кадра приёма в симуляции
+	double LatencyLastMs = 0.0, LatencySumMs = 0.0, LatencyMaxMs = 0.0;
+	int32 LatencyCount = 0;
+	FMatchStats Stats;
+	FHudModel HudModel;
 
 	const FFightMoveLibrary& Lib(int32 Player) const { return Roster.Fighters[FighterChoice[Player]]; }
 	Fc::MatchData MakeData() const;

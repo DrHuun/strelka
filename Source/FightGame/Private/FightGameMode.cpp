@@ -181,6 +181,12 @@ void AFightGameMode::BeginPlay()
 	DemoStartTime = FPlatformTime::Seconds();
 	if (bDemo && Roster.Fighters.Num() > 1) FighterChoice[1] = 1;
 	bNet = FParse::Param(FCommandLine::Get(), TEXT("FightNet")); // сразу включить имитатор сети с откатом
+	bLatencyLog = FParse::Param(FCommandLine::Get(), TEXT("FightLatencyLog"));
+	// Проверочные и сетевые запуски идут сразу в бой, обычный запуск — в главное меню.
+	const TCHAR* Cmd = FCommandLine::Get();
+	const bool bSkipMenu = bDemo || bNet || bLatencyLog || FParse::Param(Cmd, TEXT("FightBot")) || FParse::Param(Cmd, TEXT("Training"))
+		|| FCString::Stristr(Cmd, TEXT("-Host=")) || FCString::Stristr(Cmd, TEXT("-Join="));
+	Screen = bSkipMenu ? EScreen::Fight : EScreen::MainMenu;
 	bBot = FParse::Param(FCommandLine::Get(), TEXT("FightBot"));
 	FParse::Value(FCommandLine::Get(), TEXT("Arena="), ArenaKind); // 0 / 1 / 2
 	ArenaKind = FMath::Clamp(ArenaKind, 0, 2);
@@ -249,8 +255,29 @@ void AFightGameMode::BeginPlay()
 		Viewport->AddViewportWidgetContent(Hud.ToSharedRef(), 10);
 	}
 
+	// -FightScreen=0..5: start on a given screen (menu, settings, select, fight vs AI, pause, results).
+	int32 StartScreen = -1;
+	if (FParse::Value(FCommandLine::Get(), TEXT("FightScreen="), StartScreen) && StartScreen >= 0 && StartScreen <= 5)
+	{
+		if (StartScreen >= 3)
+		{
+			PendingMode = 2;
+			if (Roster.Fighters.Num() > 1) FighterChoice[1] = 1;
+			StartFight();
+		}
+		Screen = (EScreen)StartScreen;
+		ShotName = FString::Printf(TEXT("screen_%d.png"), StartScreen);
+	}
+	float ShotAfter = 0.f;
+	if (FParse::Value(FCommandLine::Get(), TEXT("FightShot="), ShotAfter))
+	{
+		ShotAtSeconds = FPlatformTime::Seconds() + ShotAfter;
+		if (ShotName.IsEmpty()) ShotName = TEXT("screen.png");
+	}
+
 	UpdateActors(0.f, true);
 	RefreshHudText();
+	BuildHudModel();
 }
 
 void AFightGameMode::EndPlay(const EEndPlayReason::Type EndPlayReason)
@@ -372,6 +399,13 @@ void AFightGameMode::SetupPlayers()
 	if (Controllers[0]) Controllers[0]->SetupFightInput(true, bTwoPads);
 	if (Controllers[1]) Controllers[1]->SetupFightInput(false, true);
 	if (!Controllers[1]) UE_LOG(LogFight, Warning, TEXT("Второй локальный игрок не создан — игрок 2 будет манекеном"));
+
+	// Режим игры должен тикать ПОСЛЕ контроллеров: тогда кадр симуляции получает ввод этого же кадра движка,
+	// а не прошлого. Без этого задержка ввода была на кадр больше (замер: 1,7 кадра вместо ~0,7).
+	for (AFightPlayerController* PC : Controllers)
+	{
+		if (PC) AddTickPrerequisiteActor(PC);
+	}
 }
 
 void AFightGameMode::ResetMatch(bool bAtWall)
@@ -402,6 +436,9 @@ void AFightGameMode::ResetMatch(bool bAtWall)
 	PrevMoveStart[0] = PrevMoveStart[1] = -1;
 	LastUse[0] = FLastUse();
 	LastUse[1] = FLastUse();
+	Stats = FMatchStats();
+	StatsSeenEvents = 0;
+	ResultFrames = 0;
 	if (TapeMode == ETape::Playing) { TapeCursor = 0; TapeGap = 0; }
 }
 
@@ -515,12 +552,20 @@ void AFightGameMode::Tick(float DeltaSeconds)
 {
 	Super::Tick(DeltaSeconds);
 
-	HandleTrainingKeys();
+	// В бою работают клавиши режима, на остальных экранах — навигация по меню.
+	const bool bFighting = (Screen == EScreen::Fight);
+	if (bFighting) HandleTrainingKeys();
+	TickScreens();
 
 	if (bUdp)
 	{
 		Link.Pump(FPlatformTime::Seconds());
 		if (Link.IsConnected() && !bUdpStarted) StartUdpMatch();
+	}
+	if (ShotAtSeconds > 0.0 && FPlatformTime::Seconds() >= ShotAtSeconds)
+	{
+		ShotAtSeconds = 0.0;
+		FScreenshotRequest::RequestScreenshot(FPaths::ProjectSavedDir() / TEXT("Demo") / ShotName, true, false);
 	}
 	if (QuitAtSeconds > 0.0 && FPlatformTime::Seconds() >= QuitAtSeconds)
 	{
@@ -547,11 +592,16 @@ void AFightGameMode::Tick(float DeltaSeconds)
 		if (Accumulator > kStepSeconds) Accumulator = 0.0; // длинный фриз не догоняем
 	}
 
-	for (int32 I = 0; I < Steps; ++I) StepSimulation();
+	// Симуляция шагает только на экране боя: в меню и на паузе она стоит.
+	if (bFighting && Screen == EScreen::Fight)
+	{
+		for (int32 I = 0; I < Steps; ++I) StepSimulation();
+	}
 
 	UpdateActors(DeltaSeconds, false);
 	DrawDebug();
 	RefreshHudText();
+	BuildHudModel();
 	if (bDemo) TickDemo();
 }
 
@@ -572,7 +622,7 @@ void AFightGameMode::HandleTrainingKeys()
 	if (Key(EKeys::C)) { ArenaKind = (ArenaKind + 1) % 3; bRulesChanged = true; }
 	if (Key(EKeys::V)) { OpponentAI = (OpponentAI + 1) % 4; bRulesChanged = true; }
 	if (bRulesChanged) ResetMatch(false);
-	if (Key(EKeys::Two) || Pad(EKeys::Gamepad_Special_Right)) ResetMatch(false);
+	if (Key(EKeys::Two)) ResetMatch(false);
 	if (Key(EKeys::Three) || Pad(EKeys::Gamepad_Special_Left)) DummyMode = (DummyMode + 1) % 3;
 
 	// запись и повтор действий манекена
@@ -691,7 +741,25 @@ void AFightGameMode::StepSimulation()
 	if (SparkFrames > 0) --SparkFrames;
 
 	// итог матча повисел — начинаем новый
-	if (State.Phase == Fc::Ph_MatchOver && ++MatchOverFrames >= kMatchOverFrames) ResetMatch(false);
+	// (при игре человека вместо этого открывается экран итогов — см. TickScreens)
+	if ((bBot || bDemo) && State.Phase == Fc::Ph_MatchOver && ++MatchOverFrames >= kMatchOverFrames) ResetMatch(false);
+
+	if (State.F[0].LastMoveStart != LatencySeenStart && State.F[0].LastMoveIdx >= 0)
+	{
+		LatencySeenStart = State.F[0].LastMoveStart;
+		// Задержка ввода игрока 1: от нажатия, полученного движком, до первого кадра приёма.
+		// Приёмы из буфера (нажато заранее, во время другого приёма) сюда не идут: там ждали не мы, а правила.
+		const double Ms = Controllers[0] ? (FPlatformTime::Seconds() - Controllers[0]->LastPressSeconds) * 1000.0 : -1.0;
+		if (Ms >= 0.0 && Ms < 50.0)
+		{
+			LatencyLastMs = Ms;
+			LatencySumMs += Ms;
+			LatencyMaxMs = FMath::Max(LatencyMaxMs, Ms);
+			++LatencyCount;
+		}
+		// Для замера снаружи: метка времени в тех же единицах, что у отправителя нажатий (QPC).
+		if (bLatencyLog) UE_LOG(LogFight, Display, TEXT("Задержка: приём начат cycles=%llu кадр=%d, внутри движка %.2f мс"), FPlatformTime::Cycles64(), State.Frame, Ms);
+	}
 }
 
 void AFightGameMode::ObserveFrameData()
@@ -977,19 +1045,23 @@ FString AFightGameMode::DescribePlayer(int32 Player) const
 
 void AFightGameMode::RefreshHudText()
 {
-	PlayerText[0] = FText::FromString(DescribePlayer(0));
+	FString First = DescribePlayer(0);
+	if (LatencyCount > 0)
+	{
+		First += FString::Printf(TEXT("\nЗадержка ввода (нажатие → кадр приёма): %.1f мс, средняя %.1f, макс. %.1f (%d нажатий)"),
+			LatencyLastMs, LatencySumMs / LatencyCount, LatencyMaxMs, LatencyCount);
+	}
+	PlayerText[0] = FText::FromString(First);
 	PlayerText[1] = FText::FromString(DescribePlayer(1));
 
 	FString Center;
 	if (bVersus)
 	{
-		const int32 Seconds = (State.Timer + Fc::kTickRate - 1) / Fc::kTickRate;
-		const FString Clock = State.RoundFrames > 0 ? FString::FromInt(Seconds) : FString(TEXT("∞"));
-		Center = FString::Printf(TEXT("БОЙ — раунд %d\n%s\nсчёт %d : %d (до %d побед)"), State.Round, *Clock, State.Wins[0], State.Wins[1], State.RoundsToWin);
+		Center = TEXT(""); // раунд, таймер и счёт показывает сам HUD
 	}
 	else
 	{
-		Center = FString::Printf(TEXT("ТРЕНИРОВКА\nкадр %d"), State.Frame);
+		Center = FString::Printf(TEXT("кадр %d"), State.Frame);
 	}
 	if (State.Hitstop > 0) Center += FString::Printf(TEXT("\nхитстоп %d"), State.Hitstop);
 	if (State.Freeze > 0) Center += TEXT("\nпереход во вторую зону арены");

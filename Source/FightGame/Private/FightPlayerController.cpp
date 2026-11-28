@@ -5,6 +5,8 @@
 #include "InputMappingContext.h"
 #include "Engine/LocalPlayer.h"
 #include "InputCoreTypes.h"
+#include "InputKeyEventArgs.h"
+#include "HAL/PlatformTime.h"
 #include "FcSim.h"
 
 AFightPlayerController::AFightPlayerController()
@@ -60,6 +62,12 @@ void AFightPlayerController::SetupFightInput(bool bKeyboard, bool bGamepad)
 	}
 
 	Subsystem->AddMappingContext(FightContext, 0);
+}
+
+bool AFightPlayerController::InputKey(const FInputKeyEventArgs& Params)
+{
+	if (Params.Event == IE_Pressed) LastPressSeconds = FPlatformTime::Seconds();
+	return Super::InputKey(Params);
 }
 
 uint32 AFightPlayerController::PollInputMask() const
