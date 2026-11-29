@@ -6,9 +6,9 @@ Universal Base Characters, Universal Animation Library, Universal Animation Libr
 
 Лицензия CC0 1.0 (общественное достояние). В репозитории лежат производные файлы в `Content/Fighters`.
 
-## Захват движений CMU — удары ногами
+## Захват движений CMU — удары ногами и руками
 
-Клипы `Mocap_Kick_Front`, `Mocap_Kick_High`, `Mocap_Kick_Side` в `Content/Fighters` получены из записей 135_04, 135_07 и 135_11 базы захвата движений Университета Карнеги — Меллон. Они перенесены на скелет бойцов скриптом `Tools/build_fighter.py`.
+Клипы `Mocap_Kick_Front`, `Mocap_Kick_High`, `Mocap_Kick_Side`, `Mocap_Jab`, `Mocap_Cross`, `Mocap_Body`, `Mocap_Hook` в `Content/Fighters` получены из записей 135_04, 135_07, 135_11, 14_02 и 13_18 базы захвата движений Университета Карнеги — Меллон. Они перенесены на скелет бойцов скриптом `Tools/build_fighter.py`.
 
 The data used in this project was obtained from mocap.cs.cmu.edu. The database was created with funding from NSF EIA-0196217.
 

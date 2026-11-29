@@ -1,6 +1,6 @@
 ﻿Id,Fighter,Name,Input,Parent,Level,Damage,Startup,Active,Recovery,OnBlock,OnHit,OnCH,HitEffect,CHEffect,Hitstop,Advance,PushBlock,PushHit,LaunchVel,Homing,LowStance,BreakButton,CancelFrom,CancelTo,WallSplat,Spin,HitsGround,Special,Armor,GrabsCrouch,Clip,ClipHit,Notes
-TAM_001,Тамара,Джеб,1,,high,5,10,2,16,1,8,8,stun,stun,6,100,150,100,0,0,0,0,0,0,0,0,0,,0,0,Punch_Jab,25,ЧЕРНОВИК. i10 по правилу раздела 5
-TAM_002,Тамара,Боковой,2,,high,12,12,2,21,-4,5,9,stun,stun,6,120,180,350,0,0,0,0,0,0,1,0,0,,0,0,Melee_Hook,64,ЧЕРНОВИК. Вмазка у стены
+TAM_001,Тамара,Джеб,1,,high,5,10,2,16,1,8,8,stun,stun,6,100,150,100,0,0,0,0,0,0,0,0,0,,0,0,Mocap_Jab,47,ЧЕРНОВИК. i10 по правилу раздела 5
+TAM_002,Тамара,Боковой,2,,high,12,12,2,21,-4,5,9,stun,stun,6,120,180,350,0,0,0,0,0,0,1,0,0,,0,0,Mocap_Hook,50,ЧЕРНОВИК. Вмазка у стены
 TAM_003,Тамара,Колено,3,,mid,13,14,2,21,-7,4,8,stun,stun,6,100,180,150,0,0,0,0,0,0,0,0,0,starter,0,0,Knee,39,ЧЕРНОВИК. Заводила: попадание включает Кураж
 TAM_004,Тамара,Зацеп ногой,4,,mid,14,16,3,23,-9,4,8,stun,stun,10,100,200,300,0,0,0,0,0,0,0,1,0,,0,0,Kick_Low,40,ЧЕРНОВИК. Подкрут в воздушном комбо
 TAM_005,Тамара,Толчок двумя руками,f+2,,mid,20,16,3,26,-10,0,0,knockdown,knockdown,10,200,250,600,0,0,0,0,0,0,1,0,0,,0,0,Grab,37,ЧЕРНОВИК. Нокдаун; вмазка у стены

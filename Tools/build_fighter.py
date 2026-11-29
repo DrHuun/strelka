@@ -312,17 +312,21 @@ for clip, (fn, t_chamber, t_hit, t_hold, t_back, t_end) in OWN_CLIPS.items():
 for pb in arm.pose.bones:
     pb.matrix_basis = BASE[pb.name]
 
-# ---------------------------------------------------------------- motion capture: real kicks
+# ---------------------------------------------------------------- motion capture: real kicks and punches
 # CMU mocap (mocap.cs.cmu.edu, glTF conversion by RancidMilk) is on its own skeleton and is recorded as long
-# takes of a karateka walking across the hall. Both skeletons rest in the same T-pose facing the same way,
+# takes of a karateka or a boxer moving across the hall. Both skeletons rest in the same T-pose facing the same way,
 # so a bone's world rotation away from its rest pose carries over directly. Each clip is a window around
-# the moment the foot is highest, turned to face forward, with the walk across the hall taken out, and
+# the moment of the hit, turned so that the strike goes forward, with the walk across the hall taken out, and
 # eased in and out of the idle stance.
-# name -> (file, frame of the hit at 24 fps, frames before, frames after)
+# name -> (file, frame of the hit at 24 fps, frames before, frames after, striking limb)
 MOCAP_CLIPS = {
-    'Mocap_Kick_Front': ('135_04', 76, 14, 16),
-    'Mocap_Kick_High': ('135_07', 156, 14, 16),
-    'Mocap_Kick_Side': ('135_11', 124, 14, 16),
+    'Mocap_Kick_Front': ('135_04', 76, 14, 16, 'foot'),
+    'Mocap_Kick_High': ('135_07', 156, 14, 16, 'foot'),
+    'Mocap_Kick_Side': ('135_11', 124, 14, 16, 'foot'),
+    'Mocap_Jab': ('14_02', 55, 9, 10, 'lHand'),
+    'Mocap_Cross': ('14_02', 764, 9, 10, 'rHand'),
+    'Mocap_Body': ('14_02', 896, 10, 10, 'rHand'),
+    'Mocap_Hook': ('13_18', 248, 10, 10, 'rHand'),
 }
 MOCAP_MAP = [('hip', 'pelvis'), ('abdomen', 'spine_01'), ('chest', 'spine_03'), ('neck', 'neck_01'), ('head', 'Head')]
 for side_src, side_dst in (('l', 'l'), ('r', 'r')):
@@ -354,7 +358,7 @@ def write_action(clip, frames):
     use_action(None)
 
 
-def retarget(clip, file, hit, before, after):
+def retarget(clip, file, hit, before, after, striker):
     path = os.path.join(MOCAP_DIR, file + '.glb')
     if not os.path.exists(path):
         print('MOCAP MISSING', path)
@@ -386,10 +390,12 @@ def retarget(clip, file, hit, before, after):
 
     p0, r0 = hip_at(start)
     p1, _ = hip_at(end)
-    # the kick must go forward (-Y): turn the take so that, at the hit, the higher foot points away from the hips
+    # the strike must go forward (-Y): turn the take so that, at the hit, the striking limb points away from
+    # the hips ('foot' = whichever foot is higher, otherwise the name of the hand bone)
     ph, _ = hip_at(hit)
-    feet = [(src.matrix_world @ src.pose.bones[n].matrix).translation.copy() for n in ('lFoot', 'rFoot')]
-    forward = max(feet, key=lambda v: v.z) - ph
+    ends = [(src.matrix_world @ src.pose.bones[n].matrix).translation.copy()
+            for n in (('lFoot', 'rFoot') if striker == 'foot' else (striker,))]
+    forward = max(ends, key=lambda v: v.z) - ph
     turn_z = Matrix.Rotation(-math.pi / 2 - math.atan2(forward.y, forward.x), 3, 'Z')
 
     for pb in arm.pose.bones:
@@ -442,8 +448,8 @@ def retarget(clip, file, hit, before, after):
 
 
 if MOCAP_DIR:
-    for clip, (file, hit, before, after) in MOCAP_CLIPS.items():
-        retarget(clip, file, hit, before, after)
+    for clip, (file, hit, before, after, striker) in MOCAP_CLIPS.items():
+        retarget(clip, file, hit, before, after, striker)
     for pb in arm.pose.bones:
         pb.matrix_basis = BASE[pb.name]
 
@@ -622,7 +628,8 @@ try:
     scene.render.resolution_x, scene.render.resolution_y = 420, 480
     for clip, hit_index in mocap_done.items():
         use_action(bpy.data.actions[clip])
-        for n, frame in enumerate((hit_index - 9, hit_index - 4, hit_index, hit_index + 5, hit_index + 10)):
+        steps = (-9, -4, 0, 5, 10) if hit_index > 11 else (-4, -2, 0, 2, 5)   # punches are quicker than kicks
+        for n, frame in enumerate(hit_index + d for d in steps):
             scene.frame_set(frame)
             scene.render.filepath = os.path.join(OUT, 'own', '%s_%s_%d.png' % (NAME, clip, n))
             bpy.ops.render.render(write_still=True)
