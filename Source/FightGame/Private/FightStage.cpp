@@ -17,7 +17,10 @@
 #include "Engine/StaticMesh.h"
 #include "Engine/StaticMeshActor.h"
 #include "Engine/World.h"
+#include "Kismet/GameplayStatics.h"
 #include "Materials/MaterialInstanceDynamic.h"
+#include "Misc/PackageName.h"
+#include "Sound/SoundBase.h"
 
 namespace
 {
@@ -286,4 +289,26 @@ void AFightGameMode::PlayHitFeedback(int32 Result, bool bHeavy)
 	if (bCounter) { ScreenFlashColor = FLinearColor(1.f, 0.05f, 0.03f); ScreenFlashAlpha = 0.28f; } // красная вспышка
 	else if (Result == Fc::Hr_ArenaBreak) { ScreenFlashColor = FLinearColor::White; ScreenFlashAlpha = 0.6f; }
 	else if (bWall) { ScreenFlashColor = FLinearColor::White; ScreenFlashAlpha = 0.2f; }
+
+	// звук удара — по тому же событию симуляции, что и искра
+	if (bWall) PlayFx(TEXT("wall"));
+	else if (bCounter) PlayFx(TEXT("hit_counter"));
+	else if (Result == Fc::Hr_Hit) PlayFx(bHeavy ? TEXT("hit_heavy") : (State.EventDamage >= 12 ? TEXT("hit_mid") : TEXT("hit_light")));
+	else if (bBlock || Result == Fc::Hr_Armor) PlayFx(TEXT("block"));
+	else if (Result == Fc::Hr_Parry || Result == Fc::Hr_ThrowBreak) PlayFx(TEXT("block"), 1.f, 1.35f);
+	else if (Result == Fc::Hr_Throw) PlayFx(TEXT("throw"));
+}
+
+void AFightGameMode::PlayFx(FName Name, float Volume, float Pitch)
+{
+	TObjectPtr<USoundBase>* Known = FxSounds.Find(Name);
+	if (!Known)
+	{
+		const FString Asset = Name.ToString();
+		const FString Package = TEXT("/Game/Sounds/") + Asset;
+		USoundBase* Loaded = FPackageName::DoesPackageExist(Package) ? LoadObject<USoundBase>(nullptr, *(Package + TEXT(".") + Asset)) : nullptr;
+		UE_LOG(LogTemp, Display, TEXT("Звук '%s': %s"), *Asset, Loaded ? TEXT("загружен") : TEXT("не найден"));
+		Known = &FxSounds.Add(Name, Loaded);
+	}
+	if (Known->Get()) UGameplayStatics::PlaySound2D(this, Known->Get(), Volume, Pitch * FMath::FRandRange(0.94f, 1.06f));
 }

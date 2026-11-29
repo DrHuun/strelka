@@ -790,10 +790,17 @@ void AFightGameMode::ObserveFrameData()
 		if (F.LastMoveStart != PrevMoveStart[P] && F.LastMoveIdx >= 0 && F.LastMoveIdx < Lib(P).Set.Num)
 		{
 			const int32 Special = Lib(P).Set.Moves[F.LastMoveIdx].Special;
+			// замах: свист воздуха в начале приёма
+			if (F.State == Fc::St_Attack) PlayFx(Lib(P).Set.Moves[F.LastMoveIdx].Hitstop >= Fc::kHeavyHitstop ? TEXT("whoosh_heavy") : TEXT("whoosh_light"), 0.7f);
 			if (Special == Fc::Sp_Dovod) { FlashText = TEXT("ПОСЛЕДНИЙ ДОВОД!"); FlashFrames = 60; }
 			if (Special == Fc::Sp_Koronny) { FlashText = TEXT("КОРОННЫЙ!"); FlashFrames = 60; }
 		}
 		PrevMoveStart[P] = F.LastMoveStart;
+		// падение на пол
+		const bool bLying = (F.State == Fc::St_Down || F.State == Fc::St_KO);
+		const bool bWasLying = (PrevSoundState[P] == Fc::St_Down || PrevSoundState[P] == Fc::St_KO);
+		if (bLying && !bWasLying && PrevSoundState[P] >= 0) PlayFx(TEXT("fall"));
+		PrevSoundState[P] = F.State;
 	}
 	if (State.EventCount != SeenEvents)
 	{

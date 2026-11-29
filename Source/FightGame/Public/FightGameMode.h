@@ -113,6 +113,8 @@ private:
 	void ApplyMood();
 	void TickEffects(float DeltaSeconds);
 	void PlayHitFeedback(int32 Result, bool bHeavy);
+	/** Звук из /Game/Sounds по имени файла; если его нет — тишина. Высота чуть гуляет, чтобы удары не звучали одинаково. */
+	void PlayFx(FName Name, float Volume = 1.f, float Pitch = 1.f);
 
 	int32 VhsSetting = 1;      // VHS-фильтр в бою: 0 — выкл, 1 — лёгкий, 2 — полный (раздел 10)
 	int32 MoodApplied = -1;
@@ -211,6 +213,8 @@ private:
 
 	int32 PrevKurazh[2] = { 0, 0 };
 	int32 PrevMoveStart[2] = { -1, -1 };
+	int32 PrevSoundState[2] = { -1, -1 };
+	UPROPERTY(Transient) TMap<FName, TObjectPtr<class USoundBase>> FxSounds;
 
 	// --- имитатор сети: два клиента с откатом на одном ПК (ТЗ, раздел 14) ---
 	// Клиент 0 — игрок 1, клиент 1 — игрок 2; на экране то, что видит клиент 0.
