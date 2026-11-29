@@ -430,8 +430,9 @@ void AFighterActor::UpdateMannequin(const Fc::Fighter& F, int32 MatchFrame, cons
 		break;
 
 	case Fc::St_Dash:
-		// рывок — те же шаги в стойке, только чаще; бег остаётся бегом
-		if (!PoseNamed(TEXT("Stance_Step"), Loop * 2.2f, true)) Pose(C_JogFwd, Loop, true);
+		// рывок — один длинный скользящий шаг на всё его время; бег остаётся бегом
+		if (UAnimSequence* Dash = NamedClip(TEXT("Stance_Dash"))) PoseAnim(Dash, Dash->GetPlayLength() * FMath::Min((float)F.StateFrame / (float)Fc::kDashFrames, 1.f), false);
+		else Pose(C_JogFwd, Loop, true);
 		break;
 
 	case Fc::St_Run:
@@ -439,7 +440,8 @@ void AFighterActor::UpdateMannequin(const Fc::Fighter& F, int32 MatchFrame, cons
 		break;
 
 	case Fc::St_Backdash:
-		if (!PoseNamed(TEXT("Stance_Step"), Loop * 2.2f, true, true)) Pose(C_JogBack, Loop, true, bRich);
+		if (UAnimSequence* Hop = NamedClip(TEXT("Stance_Backdash"))) PoseAnim(Hop, Hop->GetPlayLength() * FMath::Min((float)F.StateFrame / (float)Fc::kBackdashFrames, 1.f), false);
+		else Pose(C_JogBack, Loop, true, bRich);
 		break;
 
 	case Fc::St_Sidestep:

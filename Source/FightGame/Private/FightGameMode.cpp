@@ -714,7 +714,8 @@ void AFightGameMode::StepSimulation()
 
 	// --- манекен (игрок 2 справа: его «назад» — вправо по экрану) ---
 	// В сетевом режиме состояние принадлежит сессиям отката — напрямую его не правим.
-	if (!bNet) State.F[1].NoGuard = ((DummyMode == 1 && !bVersus) || bDemo) ? 1 : 0;
+	// в третьей части демо (с кадра 1070) манекен блокирует
+	if (!bNet) State.F[1].NoGuard = ((DummyMode == 1 && !bVersus) || (bDemo && DemoFrame < 1070)) ? 1 : 0;
 	if (TapeMode == ETape::Recording)
 	{
 		// Во время записи игрок 1 управляет манекеном со своего устройства, сам стоит.
@@ -1201,6 +1202,16 @@ uint32 AFightGameMode::DemoInput(int32 Player) const
 	if (F >= 910 && F < 940) return Fwd;
 	if (F >= 950 && F < 952) return Fc::In_2;                             // кросс: Вмазка
 	if (F >= 960 && F < 1010 && (F % 6) < 2) return Fc::In_1;             // джебы по прибитому
+	// часть 3: движение (сброс в центр делает TickDemo на кадре 1070, манекен блокирует)
+	if (F >= 1080 && F < 1116) return Fwd;
+	if (F >= 1130 && F < 1132) return Fc::In_1;                           // джеб в блок
+	if (F >= 1170 && F < 1172) return Fc::In_Left;                        // бэкдэш b,b
+	if (F >= 1176 && F < 1178) return Fc::In_Left;
+	if (F >= 1220 && F < 1222) return Fwd;                                // рывок f,f
+	if (F >= 1226 && F < 1228) return Fwd;
+	if (F >= 1270 && F < 1272) return Fc::In_Up;                          // сайдстеп от камеры
+	if (F >= 1310 && F < 1312) return Fc::In_Down;                        // сайдстеп к камере
+	if (F >= 1350 && F < 1390) return Fc::In_Down;                        // присед
 	return 0;
 }
 
@@ -1224,6 +1235,12 @@ void AFightGameMode::TickDemo()
 		return;
 	}
 
+	static bool bCentreReset = false;
+	if (DemoFrame >= 1070 && !bCentreReset)
+	{
+		bCentreReset = true;
+		ResetMatch();
+	}
 	if (DemoFrame >= 900 && !bWallReset)
 	{
 		bWallReset = true;
@@ -1247,7 +1264,7 @@ void AFightGameMode::TickDemo()
 		}
 		if (DemoFrame > StripTo + 2) FPlatformMisc::RequestExit(false);
 	}
-	if (DemoFrame > 1060)
+	if (DemoFrame > 1400)
 	{
 		FPlatformMisc::RequestExit(false);
 	}

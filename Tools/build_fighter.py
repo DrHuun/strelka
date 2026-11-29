@@ -632,8 +632,8 @@ def tween(keys):
 
 def arms_block():
     for side, out in (('l', -R), ('r', R)):                    # forearms upright in front of the face
-        aim('upperarm_' + side, -U * 0.55 + F * 0.8 + out * 0.12)
-        aim('lowerarm_' + side, U + F * 0.12 - out * 0.1)
+        aim('upperarm_' + side, -U * 0.35 + F * 0.9 + out * 0.05)
+        aim('lowerarm_' + side, U - F * 0.12 - out * 0.22)
 
 
 def arms_hit_high():
@@ -677,7 +677,14 @@ def side_pose(t):
 
 
 STANCE_CLIPS['Stance_Side'] = [side_pose(i / (count - 1)) for i in range(count)]
-block = stance_pose(shift=-F * 0.03, lean=-5, head=8, arms=arms_block)
+# the dash and the backdash: one long gliding step, played once over the dash
+dash = stance_pose(drop=0.10, shift=F * 0.10, lean=20, feet={'l': F * 0.22 + U * 0.05, 'r': U * 0.02})
+dash_end = stance_pose(drop=0.08, shift=F * 0.04, lean=12, feet={'l': F * 0.06, 'r': F * 0.10 + U * 0.06})
+STANCE_CLIPS['Stance_Dash'] = tween([(0, STANCE), (2, dash), (4, dash), (6, dash_end), (8, STANCE)])
+hop = stance_pose(drop=0.02, shift=-F * 0.10, lean=-10, feet={'l': -F * 0.02 + U * 0.07, 'r': -F * 0.20 + U * 0.04})
+hop_end = stance_pose(drop=0.12, shift=-F * 0.05, lean=6, feet={'l': -F * 0.12 + U * 0.05, 'r': -F * 0.06})
+STANCE_CLIPS['Stance_Backdash'] = tween([(0, STANCE), (2, hop), (4, hop), (7, hop_end), (10, STANCE)])
+block = stance_pose(drop=0.06, shift=-F * 0.09, lean=-12, head=16, yaw=-8, arms=arms_block)
 STANCE_CLIPS['Stance_Block'] = tween([(0, STANCE), (2, block), (10, block)])
 CROUCH_FEET = {'l': -F * 0.03, 'r': F * 0.12}
 crouch = stance_pose(drop=0.30, lean=22, head=-14, feet=CROUCH_FEET)
@@ -822,8 +829,8 @@ def arms_shove():
         aim('lowerarm_' + side, F + U * 0.05 - out * 0.05)
 
 
-load = stance_pose(drop=0.08, shift=-F * 0.03, lean=4, arms=arms_clinch)
-shove = stance_pose(drop=0.04, shift=F * 0.16, lean=22, head=-10, arms=arms_shove, feet={'l': F * 0.10, 'r': Vector((0, 0, 0))})
+load = stance_pose(drop=0.15, shift=-F * 0.09, lean=-4, yaw=-12, arms=arms_clinch)
+shove = stance_pose(drop=0.06, shift=F * 0.24, lean=34, head=-18, yaw=14, arms=arms_shove, feet={'l': F * 0.16, 'r': Vector((0, 0, 0))})
 STANCE_CLIPS['Throw_Hold2'] = tween([(0, clinch), (3, clinch), (6, load), (10, shove)])
 tipped = stance_pose(drop=0.10, shift=-F * 0.20, lean=-46, head=-24, yaw=10, arms=arms_hit_high,
                      feet={'l': U * 0.10 - F * 0.05, 'r': Vector((0, 0, 0))})
