@@ -1,7 +1,7 @@
 ﻿Id,Fighter,Name,Input,Parent,Level,Damage,Startup,Active,Recovery,OnBlock,OnHit,OnCH,HitEffect,CHEffect,Hitstop,Advance,PushBlock,PushHit,LaunchVel,Homing,LowStance,BreakButton,CancelFrom,CancelTo,WallSplat,Spin,HitsGround,Special,Armor,GrabsCrouch,Clip,ClipHit,Notes
 SAN_001,Саня,Джеб,1,,high,5,10,2,16,1,8,8,stun,stun,6,100,150,100,0,0,0,0,12,20,0,0,0,,0,0,Mocap_Jab,47,Базовый панишер. Числа из приложения А
-SAN_002,Саня,Двойка,"1,2",SAN_001,high,12,10,2,20,-1,6,6,stun,stun,6,200,200,350,0,0,0,0,0,0,1,0,0,,0,0,Mocap_Cross,47,Связка без разрыва. Startup — от отмены джеба до второго удара. Числа из приложения А
-SAN_003,Саня,Кросс,2,,high,10,12,2,19,-3,5,9,stun,stun,6,120,180,350,0,0,0,0,0,0,1,0,0,,0,0,Mocap_Cross,47,ЧЕРНОВИК. Вмазка у стены
+SAN_002,Саня,Двойка,"1,2",SAN_001,high,12,10,2,20,-1,6,6,stun,stun,6,200,200,350,0,0,0,0,0,0,1,0,0,,0,0,Mocap_Cross,53,Связка без разрыва. Startup — от отмены джеба до второго удара. Числа из приложения А
+SAN_003,Саня,Кросс,2,,high,10,12,2,19,-3,5,9,stun,stun,6,120,180,350,0,0,0,0,0,0,1,0,0,,0,0,Mocap_Cross,53,ЧЕРНОВИК. Вмазка у стены
 SAN_004,Саня,Мид-кик,3,,mid,14,14,3,22,-8,3,8,stun,stun,6,100,200,350,0,0,0,0,0,0,1,0,0,,0,0,Mocap_Kick_Front,47,ЧЕРНОВИК. Вмазка у стены
 SAN_005,Саня,Хай-кик,4,,high,18,13,3,24,-9,7,0,stun,knockdown,10,100,220,400,0,1,0,0,0,0,1,1,0,,0,0,Mocap_Kick_High,47,ЧЕРНОВИК. Самонаведение; нокдаун на контрхите; Подкрут в воздушном комбо
 SAN_006,Саня,Лоу-кик,d+3,,low,7,16,2,22,-13,-2,3,stun,stun,6,50,100,80,0,0,1,0,0,0,0,0,1,,0,0,Kick_Low,40,ЧЕРНОВИК. Наказуем на блоке; достаёт лежачего

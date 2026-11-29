@@ -872,6 +872,8 @@ void AFightGameMode::UpdateActors(float DeltaSeconds, bool bSnapCamera)
 		const Fc::Fighter& Other = State.F[1 - I];
 		const Fc::MoveSet& OtherSet = Lib(1 - I).Set;
 		if (Other.LastMoveIdx >= 0 && Other.LastMoveIdx < OtherSet.Num) Fighters[I]->IncomingLevel = OtherSet.Moves[Other.LastMoveIdx].Level;
+		const Fc::Fighter& Victim = (F.State == Fc::St_Thrown) ? F : Other;
+		Fighters[I]->ThrowPhase = (Victim.State == Fc::St_Thrown) ? FMath::Clamp((float)Victim.StateFrame / (float)Fc::kThrowBreakWindow, 0.f, 1.f) : 0.f;
 		Fighters[I]->UpdateFromState(F, State.Frame, Move, bHitFlash, Row ? &Row->Clip : nullptr, Row ? Row->ClipHit : 0);
 	}
 

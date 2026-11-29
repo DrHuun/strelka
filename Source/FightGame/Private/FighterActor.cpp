@@ -482,7 +482,8 @@ void AFighterActor::UpdateMannequin(const Fc::Fighter& F, int32 MatchFrame, cons
 		break;
 
 	case Fc::St_ThrowHold:
-		if (UAnimSequence* Grab = NamedClip(TEXT("Grab"))) PoseAnim(Grab, Grab->GetPlayLength() * 0.45f, false); // руки на сопернике
+		if (UAnimSequence* Hold = NamedClip(TEXT("Throw_Hold"))) PoseAnim(Hold, Hold->GetPlayLength() * ThrowPhase, false);
+		else if (UAnimSequence* Grab = NamedClip(TEXT("Grab"))) PoseAnim(Grab, Grab->GetPlayLength() * 0.45f, false); // руки на сопернике
 		else Pose(C_Attack3, FMath::Min(F.StateFrame * kFrame * 1.5f, ClipLength(C_Attack3)), false);
 		break;
 
@@ -499,7 +500,8 @@ void AFighterActor::UpdateMannequin(const Fc::Fighter& F, int32 MatchFrame, cons
 	}
 
 	case Fc::St_Thrown:
-		Pose(C_HitLight, 0.12f, false);
+		if (UAnimSequence* Bent = NamedClip(TEXT("Thrown"))) PoseAnim(Bent, Bent->GetPlayLength() * ThrowPhase, false);
+		else Pose(C_HitLight, 0.12f, false);
 		break;
 
 	case Fc::St_BlockStun:
@@ -554,7 +556,14 @@ void AFighterActor::UpdateMannequin(const Fc::Fighter& F, int32 MatchFrame, cons
 		if (bRich)
 		{
 			if (F.State == Fc::St_KO) { Pose(C_Death, 100.f, false); LieShiftCm = 47.f; } // последний кадр падения
-			else { Pose(C_GetUp, 0.f, false); LieShiftCm = 16.f; }                        // первый кадр подъёма — подъём начнётся без скачка
+			else if (UAnimSequence* Land = NamedClip(TEXT("Down_Land")))
+			{
+				// шлепок об пол и отскок; клип кончается первым кадром подъёма — подъём начнётся без скачка
+				const float Time = FMath::Min(F.StateFrame * kFrame, Land->GetPlayLength());
+				PoseAnim(Land, Time, false);
+				LieShiftCm = 16.f * Time / FMath::Max(Land->GetPlayLength(), 0.01f);
+			}
+			else { Pose(C_GetUp, 0.f, false); LieShiftCm = 16.f; }
 		}
 		else { Pose(C_Idle, 0.f, false); Lie = 1.f; }
 		break;

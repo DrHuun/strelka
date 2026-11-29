@@ -294,6 +294,7 @@ def stance_pose(drop=0.0, shift=None, yaw=0.0, lean=0.0, head=0.0, arms=None, fe
 
 
 STANCE = stance_pose()
+STANCE_PELVIS = world_pos('pelvis')
 BASE = {pb.name: pb.matrix_basis.copy() for pb in arm.pose.bones}   # from here on the base pose is the stance
 
 
@@ -441,7 +442,7 @@ MOCAP_CLIPS = {
     'Mocap_Kick_High': ('135_07', 156, 14, 16, 'foot'),
     'Mocap_Kick_Side': ('135_11', 124, 14, 16, 'foot'),
     'Mocap_Jab': ('14_02', 55, 9, 10, 'lHand'),
-    'Mocap_Cross': ('14_02', 764, 9, 10, 'rHand'),
+    'Mocap_Cross': ('14_02', 764, 9, 8, 'rHand'),
     'Mocap_Body': ('14_02', 896, 10, 10, 'rHand'),
     'Mocap_Hook': ('13_18', 248, 10, 10, 'rHand'),
 }
@@ -538,6 +539,7 @@ def retarget(clip, file, hit, before, after, striker):
         dst_mid = sum((STANCE_ANK[side] for side in locked), Vector((0, 0, 0))) / len(locked)
         offset = turn_z @ Vector((p.x - src_mid.x, p.y - src_mid.y, 0.0)) * scale
         hips = Vector((dst_mid.x + offset.x, dst_mid.y + offset.y, IDLE_PELVIS.z + (p.z - floor_z - stand) * scale))
+        hips.z = max(hips.z, STANCE_PELVIS.z - 0.10)    # the performer's deep squat between strikes is not ours
         for pb in arm.pose.bones:
             pb.matrix_basis = BASE[pb.name]
         refresh()
@@ -560,7 +562,7 @@ def retarget(clip, file, hit, before, after, striker):
                 ank.z = base_foot_z
                 leg_ik(free, ank, None, POLE[free])
         # ease in and out of the idle stance
-        weight = min(1.0, i / 5.0, (count - 1 - i) / 5.0)
+        weight = min(1.0, i / 5.0, (count - 1 - i) / 8.0)
         weight = weight * weight * (3 - 2 * weight)
         pose = {}
         for pb in arm.pose.bones:
@@ -637,10 +639,11 @@ count = 17
 STANCE_CLIPS['Stance_Step'] = [step_pose(i / (count - 1)) for i in range(count)]
 block = stance_pose(shift=-F * 0.03, lean=-5, head=8, arms=arms_block)
 STANCE_CLIPS['Stance_Block'] = tween([(0, STANCE), (2, block), (10, block)])
-crouch = stance_pose(drop=0.36, lean=14, head=-10)
-STANCE_CLIPS['Stance_Crouch'] = [stance_pose(drop=0.36 + 0.008 * (0.5 - 0.5 * math.cos(2 * math.pi * i / 23)), lean=14, head=-10)
+CROUCH_FEET = {'l': -F * 0.03, 'r': F * 0.12}
+crouch = stance_pose(drop=0.30, lean=22, head=-14, feet=CROUCH_FEET)
+STANCE_CLIPS['Stance_Crouch'] = [stance_pose(drop=0.30 + 0.008 * (0.5 - 0.5 * math.cos(2 * math.pi * i / 23)), lean=22, head=-14, feet=CROUCH_FEET)
                                  for i in range(24)]
-crouch_block = stance_pose(drop=0.36, lean=10, head=4, arms=arms_block)
+crouch_block = stance_pose(drop=0.30, lean=16, head=0, arms=arms_block, feet=CROUCH_FEET)
 STANCE_CLIPS['Stance_CrouchBlock'] = tween([(0, crouch), (2, crouch_block), (10, crouch_block)])
 hit_high = stance_pose(shift=-F * 0.12, lean=-36, head=-38, yaw=14, arms=arms_hit_high)
 hit_high_out = stance_pose(shift=-F * 0.05, lean=-12, head=-10, yaw=6)
@@ -720,6 +723,58 @@ STANCE_CLIPS['Air_Arc'] = tween([(0, air_up), (10, air_top), (20, air_down)])
 launch_0 = stance_pose(drop=-0.06, shift=-F * 0.06, lean=-30, head=-36, yaw=10, arms=arms_hit_high)
 launch_1 = air_body(50, 0.55, -24, -26, 16, 30, 30, 14, arms_air_up)
 STANCE_CLIPS['Air_Launch'] = tween([(0, launch_0), (5, launch_1), (10, air_up)])
+
+# ---- landing: from the folded fall, a flat slap on the floor, a small bounce, and then exactly the first frame of
+# the library's get-up clip, so that getting up starts without a jump
+lay = bpy.data.actions.get('LayToIdle')
+if lay:
+    use_action(lay)
+    scene.frame_set(int(lay.frame_range[0]))
+    refresh()
+    lay_0 = snapshot()
+    chest = arm.pose.bones['spine_03'].matrix.to_3x3() @ arm.data.bones['spine_03'].matrix_local.to_3x3().inverted() @ F
+    print('LAY face up %.2f pelvis %s' % (chest.z, tuple(round(c, 2) for c in world_pos('pelvis'))))
+    use_action(None)
+    slap = air_body(90, 0.11, 0, 6, -4, 2, 8, 4, arms_air_top)
+    bounce = air_body(90, 0.17, 8, 12, -14, -6, 24, 12, arms_air_top)
+    if chest.z > 0.3:
+        STANCE_CLIPS['Down_Land'] = tween([(0, air_down), (2, slap), (5, bounce), (8, slap), (12, lay_0)])
+    else:
+        STANCE_CLIPS['Down_Land'] = tween([(0, air_down), (2, slap), (5, bounce), (8, slap)])
+
+
+# ---- the throw, 20 game frames for both: the thrower clinches, turns and pulls down; the thrown one is bent over
+def arms_clinch():
+    for side, out in (('l', -R), ('r', R)):
+        aim('upperarm_' + side, F + U * 0.15 + out * 0.2)
+        aim('lowerarm_' + side, F * 0.7 - out * 0.6 + U * 0.25)
+
+
+def arms_pull_down():
+    aim('upperarm_l', F * 0.5 - U * 0.8 - R * 0.2)
+    aim('lowerarm_l', F * 0.6 - U * 0.7 + R * 0.4)
+    aim('upperarm_r', F * 0.7 - U * 0.5 + R * 0.1)
+    aim('lowerarm_r', F * 0.3 - U - R * 0.3)
+
+
+def arms_pinned():
+    for side, out in (('l', -R), ('r', R)):
+        aim('upperarm_' + side, -U + out * 0.35 - F * 0.1)
+        aim('lowerarm_' + side, -U * 0.7 + F * 0.5 + out * 0.3)
+
+
+def arms_dangle():
+    for side, out in (('l', -R), ('r', R)):
+        aim('upperarm_' + side, -U + F * 0.5 + out * 0.3)
+        aim('lowerarm_' + side, -U + F * 0.2 + out * 0.1)
+
+
+clinch = stance_pose(shift=F * 0.10, lean=8, arms=arms_clinch)
+wrench = stance_pose(drop=0.12, shift=F * 0.04, yaw=65, lean=30, head=-8, arms=arms_pull_down)
+STANCE_CLIPS['Throw_Hold'] = tween([(0, clinch), (4, clinch), (10, wrench)])
+caught = stance_pose(shift=F * 0.04, lean=10, head=14, yaw=8, arms=arms_pinned)
+bent = stance_pose(drop=0.22, shift=F * 0.16, lean=66, head=24, yaw=-25, arms=arms_dangle)
+STANCE_CLIPS['Thrown'] = tween([(0, caught), (4, caught), (10, bent)])
 
 for clip, frames in STANCE_CLIPS.items():
     write_action(clip, frames)
