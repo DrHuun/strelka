@@ -520,7 +520,8 @@ void AFighterActor::UpdateMannequin(const Fc::Fighter& F, int32 MatchFrame, cons
 	case Fc::St_WallSplat:
 	case Fc::St_CrowdBounce:
 		// у Quaternius «тяжёлый» клип — падение навзничь, а закрученный и прибитый к стене стоят: берём удар в голову
-		if (bRich) Pose(C_HitMedium, ClipLength(C_HitMedium) * 0.4f, false);
+		if (UAnimSequence* Reel = NamedClip(TEXT("Stance_HitHigh"))) PoseAnim(Reel, Reel->GetPlayLength() * 0.2f, false); // голова откинута, руки раскрыты
+		else if (bRich) Pose(C_HitMedium, ClipLength(C_HitMedium) * 0.4f, false);
 		else Pose(C_HitHeavy, 0.2f, false);
 		break;
 
@@ -529,7 +530,23 @@ void AFighterActor::UpdateMannequin(const Fc::Fighter& F, int32 MatchFrame, cons
 		break;
 
 	case Fc::St_Air:
-		Pose(bRich ? C_HitHeavy : C_Fall, bRich ? ClipLength(C_HitHeavy) * 0.5f : Loop, !bRich);
+		// Поза в воздухе читается из скорости: летит вверх — прогнулся, на вершине — расслаблен, падает — сложился.
+		// Каждый удар по летящему снова подбрасывает его, и тело само возвращается в прогиб.
+		if (UAnimSequence* Arc = NamedClip(TEXT("Air_Arc")))
+		{
+			UAnimSequence* Launch = NamedClip(TEXT("Air_Launch"));
+			const float kTumbleMm = 500.f; // первые полметра подъёма боец ещё переворачивается на спину
+			if (Launch && F.ComboHits <= 1 && F.VelZ > 0 && F.Z < kTumbleMm)
+			{
+				PoseAnim(Launch, Launch->GetPlayLength() * FMath::Clamp((float)F.Z / kTumbleMm, 0.f, 1.f), false);
+			}
+			else
+			{
+				const float Part = FMath::Clamp(0.5f - (float)F.VelZ / 160.f, 0.f, 1.f);
+				PoseAnim(Arc, Arc->GetPlayLength() * Part, false);
+			}
+		}
+		else Pose(bRich ? C_HitHeavy : C_Fall, bRich ? ClipLength(C_HitHeavy) * 0.5f : Loop, !bRich);
 		break;
 
 	case Fc::St_Down:

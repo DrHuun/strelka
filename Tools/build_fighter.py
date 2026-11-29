@@ -386,7 +386,6 @@ OWN_CLIPS = {
     'Kick_Low': (pose_kick_low, 7, 12, 14, 20, 30),
     'Sweep': (pose_sweep, 8, 14, 17, 24, 34),
     'Knee': (pose_knee, 6, 11, 14, 19, 28),
-    'Uppercut': (pose_uppercut, 6, 11, 14, 20, 30),
     'Grab': (pose_grab, 6, 11, 16, 22, 30),
 }
 
@@ -651,6 +650,77 @@ hit_mid_out = stance_pose(drop=0.04, shift=-F * 0.07, lean=14, head=8)
 STANCE_CLIPS['Stance_HitMid'] = tween([(0, STANCE), (1, hit_mid), (6, hit_mid), (11, hit_mid_out), (17, STANCE)])
 hit_low = stance_pose(drop=0.10, shift=-F * 0.02, lean=16, head=6, feet={'l': -F * 0.16 + U * 0.07, 'r': Vector((0, 0, 0))})
 STANCE_CLIPS['Stance_HitLow'] = tween([(0, STANCE), (2, hit_low), (5, hit_low), (14, STANCE)])
+
+# the uppercut: a dip on bent knees with the fist low, then the whole body drives it up to chin height
+def arms_upper_dip():
+    stance_arms()
+    aim('upperarm_r', -U - F * 0.25 + R * 0.25)
+    aim('lowerarm_r', F * 0.85 - U * 0.45)
+
+
+def arms_upper_hit():
+    stance_arms()
+    aim('upperarm_r', F * 0.85 + U * 0.2 + R * 0.1)
+    aim('lowerarm_r', U + F * 0.25 - R * 0.15)
+    aim('upperarm_l', -U - F * 0.1 - R * 0.3)                   # the other fist is pulled back to the ribs
+    aim('lowerarm_l', U * 0.5 + F * 0.8)
+
+
+upper_dip = stance_pose(drop=0.16, yaw=-22, lean=16, head=-6, arms=arms_upper_dip)
+upper_hit = stance_pose(drop=-0.06, yaw=48, lean=-12, head=4, shift=F * 0.06, arms=arms_upper_hit)
+STANCE_CLIPS['Uppercut'] = tween([(0, STANCE), (5, upper_dip), (9, upper_hit), (12, upper_hit), (22, STANCE)])
+
+
+# ---- in the air. The game lays a launched fighter along a horizontal capsule 25 cm above its point, feet
+# towards the opponent. The pose depends on how fast the body is going up or down: thrown up, it arches and
+# the limbs trail below; at the top it is loose; coming down it folds, hips first.
+def air_body(pitch, height, spine, neck, thigh_l, thigh_r, calf_l, calf_r, arms):
+    for pb in arm.pose.bones:
+        pb.matrix_basis = IDLE_BASE[pb.name]
+    refresh()
+    turn('pelvis', X, -pitch)                                   # 90: flat on the back, head away from the opponent
+    here = world_pos('pelvis')
+    pelvis_move(Vector((-here.x, 0.07 * (pitch / 90.0) - here.y, height - here.z)))
+    turn('spine_01', X, spine)
+    turn('neck_01', X, neck)
+    turn('thigh_l', X, thigh_l)
+    turn('thigh_r', X, thigh_r)
+    turn('calf_l', X, calf_l)
+    turn('calf_r', X, calf_r)
+    arms()
+    return snapshot()
+
+
+def arms_air_up():                                              # thrown up: the arms hang back past the head
+    aim('upperarm_l', -F * 0.8 - U * 0.5 - R * 0.5)
+    aim('lowerarm_l', -F - U * 0.6 - R * 0.2)
+    aim('upperarm_r', -F * 0.5 - U * 0.6 + R * 0.7)
+    aim('lowerarm_r', -F * 0.9 - U * 0.3 + R * 0.4)
+
+
+def arms_air_top():                                             # at the top: spread out, loose
+    aim('upperarm_l', -R + U * 0.15 - F * 0.2)
+    aim('lowerarm_l', -R * 0.7 + U * 0.5 + F * 0.3)
+    aim('upperarm_r', R * 0.9 - F * 0.4 + U * 0.1)
+    aim('lowerarm_r', R * 0.6 + U * 0.6 - F * 0.1)
+
+
+def arms_air_down():                                            # falling: the arms are left above the body
+    aim('upperarm_l', U + F * 0.4 - R * 0.5)
+    aim('lowerarm_l', U * 0.8 + F * 0.7 - R * 0.2)
+    aim('upperarm_r', U * 0.8 + F * 0.2 + R * 0.7)
+    aim('lowerarm_r', U + F * 0.5 + R * 0.3)
+
+
+air_up = air_body(90, 0.30, -28, -22, 22, 32, 38, 18, arms_air_up)
+air_top = air_body(90, 0.25, 6, 8, -16, 4, 42, 14, arms_air_top)
+air_down = air_body(90, 0.20, 30, 18, -42, -30, 26, 44, arms_air_down)
+STANCE_CLIPS['Air_Arc'] = tween([(0, air_up), (10, air_top), (20, air_down)])
+# the launch itself: the head snaps back while still upright, then the body goes over onto its back
+launch_0 = stance_pose(drop=-0.06, shift=-F * 0.06, lean=-30, head=-36, yaw=10, arms=arms_hit_high)
+launch_1 = air_body(50, 0.55, -24, -26, 16, 30, 30, 14, arms_air_up)
+STANCE_CLIPS['Air_Launch'] = tween([(0, launch_0), (5, launch_1), (10, air_up)])
+
 for clip, frames in STANCE_CLIPS.items():
     write_action(clip, frames)
     found.append(clip)
