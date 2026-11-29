@@ -430,17 +430,21 @@ void AFighterActor::UpdateMannequin(const Fc::Fighter& F, int32 MatchFrame, cons
 		break;
 
 	case Fc::St_Dash:
+		// рывок — те же шаги в стойке, только чаще; бег остаётся бегом
+		if (!PoseNamed(TEXT("Stance_Step"), Loop * 2.2f, true)) Pose(C_JogFwd, Loop, true);
+		break;
+
 	case Fc::St_Run:
 		Pose(C_JogFwd, Loop, true);
 		break;
 
 	case Fc::St_Backdash:
-		Pose(C_JogBack, Loop, true, bRich);
+		if (!PoseNamed(TEXT("Stance_Step"), Loop * 2.2f, true, true)) Pose(C_JogBack, Loop, true, bRich);
 		break;
 
 	case Fc::St_Sidestep:
 	case Fc::St_Sidewalk:
-		Pose(F.SideSign > 0 ? C_WalkRight : C_WalkLeft, Loop * 1.5f, true);
+		if (!PoseNamed(TEXT("Stance_Step"), Loop * 1.6f, true, F.SideSign < 0)) Pose(F.SideSign > 0 ? C_WalkRight : C_WalkLeft, Loop * 1.5f, true);
 		break;
 
 	case Fc::St_Roll:
@@ -528,8 +532,14 @@ void AFighterActor::UpdateMannequin(const Fc::Fighter& F, int32 MatchFrame, cons
 		break;
 
 	case Fc::St_Recover:
+	{
+		// после своего броска — довод движения: из разворота обратно в стойку
+		const int32 SinceThrow = MatchFrame - F.LastHitFrame;
+		UAnimSequence* End = (F.LastHitResult == Fc::Hr_Throw && SinceThrow >= 0 && SinceThrow < Fc::kThrowRecover) ? NamedClip(TEXT("Throw_End")) : nullptr;
+		if (End) { PoseAnim(End, End->GetPlayLength() * (float)SinceThrow / (float)Fc::kThrowRecover, false); break; }
 		if (!PoseNamed(TEXT("Stance_Loop"), Loop, true)) Pose(C_HitMedium, 0.1f, false);
 		break;
+	}
 
 	case Fc::St_Air:
 		// Поза в воздухе читается из скорости: летит вверх — прогнулся, на вершине — расслаблен, падает — сложился.
@@ -555,7 +565,31 @@ void AFighterActor::UpdateMannequin(const Fc::Fighter& F, int32 MatchFrame, cons
 	case Fc::St_KO:
 		if (bRich)
 		{
-			if (F.State == Fc::St_KO) { Pose(C_Death, 100.f, false); LieShiftCm = 47.f; } // последний кадр падения
+			if (F.State == Fc::St_KO)
+			{
+				// Нокаут в симуляции — сразу «лежит». Чтобы боец не оказывался на полу за один кадр, картинка
+				// помнит, когда и откуда он упал: из полёта — шлепок об пол, со стойки — падение навзничь.
+				if (KoSinceFrame < 0 || MatchFrame < KoSinceFrame)
+				{
+					KoSinceFrame = MatchFrame;
+					bKoFromFall = (ShownState == Fc::St_Air || ShownState == Fc::St_Down || ShownState == Fc::St_Thrown);
+				}
+				const float Since = (MatchFrame - KoSinceFrame) * kFrame;
+				UAnimSequence* Land = bKoFromFall ? NamedClip(TEXT("Down_Land")) : nullptr;
+				if (Land)
+				{
+					const float Time = FMath::Min(Since, Land->GetPlayLength());
+					PoseAnim(Land, Time, false);
+					LieShiftCm = 16.f * Time / FMath::Max(Land->GetPlayLength(), 0.01f);
+				}
+				else
+				{
+					const float Length = ClipLength(C_Death);
+					const float Time = FMath::Min(Since * 1.4f, Length);
+					Pose(C_Death, Time, false);
+					LieShiftCm = 47.f * Time / FMath::Max(Length, 0.01f);
+				}
+			}
 			else if (UAnimSequence* Land = NamedClip(TEXT("Down_Land")))
 			{
 				// шлепок об пол и отскок; клип кончается первым кадром подъёма — подъём начнётся без скачка
@@ -580,6 +614,9 @@ void AFighterActor::UpdateMannequin(const Fc::Fighter& F, int32 MatchFrame, cons
 		if (!PoseNamed(TEXT("Stance_Loop"), Loop, true)) Pose(C_Idle, Loop, true);
 		break;
 	}
+
+	if (F.State != Fc::St_KO) KoSinceFrame = -1;
+	ShownState = F.State;
 
 	Mannequin->SetRelativeScale3D(FVector(1.f, 1.f, ScaleZ));
 

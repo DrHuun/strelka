@@ -75,6 +75,14 @@ public:
 	float ThrowPhase = 0.f;
 
 private:
+	// только для картинки: с какого кадра матча боец в нокауте и откуда он в него попал
+	int32 KoSinceFrame = -1;
+	bool bKoFromFall = false;
+	int32 ShownState = -1;
+
+public:
+
+private:
 	void UpdateAccessories();
 	void ApplyPaint(bool bHitFlash);
 	/** Ставит позу: клип и время в нём. bLoop — по модулю длины клипа; bReverse — клип идёт задом наперёд. */

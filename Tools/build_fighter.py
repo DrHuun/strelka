@@ -256,6 +256,30 @@ def reach_feet(sides, targets):
 for pb in arm.pose.bones:
     pb.matrix_basis = IDLE_BASE[pb.name]
 refresh()
+# fists: every finger joint is bent the way that brings the fingertip closest to the wrist
+for side in 'lr':
+    wrist = world_pos('hand_' + side)
+    for finger in ('index', 'middle', 'ring', 'pinky', 'thumb'):
+        tip = '%s_04_leaf_%s' % (finger, side)
+        for joint, angle in (('01', 62), ('02', 80), ('03', 60)):
+            pb = arm.pose.bones.get('%s_%s_%s' % (finger, joint, side))
+            if not pb or tip not in arm.pose.bones:
+                continue
+            if finger == 'thumb':
+                angle *= 0.45
+            start = pb.rotation_quaternion.copy()
+            best, best_q = 1e9, start
+            for axis in ('X', 'Z'):
+                for sign in (1, -1):
+                    q = start @ Matrix.Rotation(math.radians(angle * sign), 3, axis).to_quaternion()
+                    pb.rotation_quaternion = q
+                    refresh()
+                    d = (world_pos(tip) - wrist).length
+                    if d < best:
+                        best, best_q = d, q
+            pb.rotation_quaternion = best_q
+            refresh()
+IDLE_BASE = {pb.name: pb.matrix_basis.copy() for pb in arm.pose.bones}
 IDLE_PELVIS = world_pos('pelvis')
 _ank0 = {side: world_pos('foot_' + side) for side in 'lr'}
 _foot0 = {side: arm.pose.bones['foot_' + side].matrix.to_3x3().normalized() for side in 'lr'}
@@ -775,6 +799,8 @@ STANCE_CLIPS['Throw_Hold'] = tween([(0, clinch), (4, clinch), (10, wrench)])
 caught = stance_pose(shift=F * 0.04, lean=10, head=14, yaw=8, arms=arms_pinned)
 bent = stance_pose(drop=0.22, shift=F * 0.16, lean=66, head=24, yaw=-25, arms=arms_dangle)
 STANCE_CLIPS['Thrown'] = tween([(0, caught), (4, caught), (10, bent)])
+follow = stance_pose(drop=0.05, yaw=30, lean=14)
+STANCE_CLIPS['Throw_End'] = tween([(0, wrench), (4, wrench), (9, follow), (13, STANCE)])
 
 for clip, frames in STANCE_CLIPS.items():
     write_action(clip, frames)
