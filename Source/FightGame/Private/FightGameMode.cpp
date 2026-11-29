@@ -873,6 +873,7 @@ void AFightGameMode::UpdateActors(float DeltaSeconds, bool bSnapCamera)
 		const Fc::MoveSet& OtherSet = Lib(1 - I).Set;
 		if (Other.LastMoveIdx >= 0 && Other.LastMoveIdx < OtherSet.Num) Fighters[I]->IncomingLevel = OtherSet.Moves[Other.LastMoveIdx].Level;
 		const Fc::Fighter& Victim = (F.State == Fc::St_Thrown) ? F : Other;
+		if (Victim.State == Fc::St_Thrown) Fighters[I]->ThrowVariant = Victim.ThrowMoveIdx & 1;
 		Fighters[I]->ThrowPhase = (Victim.State == Fc::St_Thrown) ? FMath::Clamp((float)Victim.StateFrame / (float)Fc::kThrowBreakWindow, 0.f, 1.f) : 0.f;
 		Fighters[I]->UpdateFromState(F, State.Frame, Move, bHitFlash, Row ? &Row->Clip : nullptr, Row ? Row->ClipHit : 0);
 	}
@@ -1217,6 +1218,9 @@ void AFightGameMode::TickDemo()
 	{
 		DemoFrame = 0;
 		ResetMatch();
+		// -FightDemoHealth=N: соперник начинает с N здоровья — чтобы посмотреть нокаут
+		int32 DemoHealth = 0;
+		if (FParse::Value(FCommandLine::Get(), TEXT("FightDemoHealth="), DemoHealth) && DemoHealth > 0) State.F[1].Health = DemoHealth;
 		return;
 	}
 

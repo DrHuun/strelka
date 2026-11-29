@@ -444,7 +444,7 @@ void AFighterActor::UpdateMannequin(const Fc::Fighter& F, int32 MatchFrame, cons
 
 	case Fc::St_Sidestep:
 	case Fc::St_Sidewalk:
-		if (!PoseNamed(TEXT("Stance_Step"), Loop * 1.6f, true, F.SideSign < 0)) Pose(F.SideSign > 0 ? C_WalkRight : C_WalkLeft, Loop * 1.5f, true);
+		if (!PoseNamed(TEXT("Stance_Side"), Loop * 1.6f, true, F.SideSign < 0)) Pose(F.SideSign > 0 ? C_WalkRight : C_WalkLeft, Loop * 1.5f, true);
 		break;
 
 	case Fc::St_Roll:
@@ -486,7 +486,7 @@ void AFighterActor::UpdateMannequin(const Fc::Fighter& F, int32 MatchFrame, cons
 		break;
 
 	case Fc::St_ThrowHold:
-		if (UAnimSequence* Hold = NamedClip(TEXT("Throw_Hold"))) PoseAnim(Hold, Hold->GetPlayLength() * ThrowPhase, false);
+		if (UAnimSequence* Hold = NamedClip(ThrowVariant ? TEXT("Throw_Hold2") : TEXT("Throw_Hold"))) PoseAnim(Hold, Hold->GetPlayLength() * ThrowPhase, false);
 		else if (UAnimSequence* Grab = NamedClip(TEXT("Grab"))) PoseAnim(Grab, Grab->GetPlayLength() * 0.45f, false); // руки на сопернике
 		else Pose(C_Attack3, FMath::Min(F.StateFrame * kFrame * 1.5f, ClipLength(C_Attack3)), false);
 		break;
@@ -504,7 +504,7 @@ void AFighterActor::UpdateMannequin(const Fc::Fighter& F, int32 MatchFrame, cons
 	}
 
 	case Fc::St_Thrown:
-		if (UAnimSequence* Bent = NamedClip(TEXT("Thrown"))) PoseAnim(Bent, Bent->GetPlayLength() * ThrowPhase, false);
+		if (UAnimSequence* Bent = NamedClip(ThrowVariant ? TEXT("Thrown2") : TEXT("Thrown"))) PoseAnim(Bent, Bent->GetPlayLength() * ThrowPhase, false);
 		else Pose(C_HitLight, 0.12f, false);
 		break;
 
@@ -535,7 +535,7 @@ void AFighterActor::UpdateMannequin(const Fc::Fighter& F, int32 MatchFrame, cons
 	{
 		// после своего броска — довод движения: из разворота обратно в стойку
 		const int32 SinceThrow = MatchFrame - F.LastHitFrame;
-		UAnimSequence* End = (F.LastHitResult == Fc::Hr_Throw && SinceThrow >= 0 && SinceThrow < Fc::kThrowRecover) ? NamedClip(TEXT("Throw_End")) : nullptr;
+		UAnimSequence* End = (F.LastHitResult == Fc::Hr_Throw && SinceThrow >= 0 && SinceThrow < Fc::kThrowRecover) ? NamedClip(ThrowVariant ? TEXT("Throw_End2") : TEXT("Throw_End")) : nullptr;
 		if (End) { PoseAnim(End, End->GetPlayLength() * (float)SinceThrow / (float)Fc::kThrowRecover, false); break; }
 		if (!PoseNamed(TEXT("Stance_Loop"), Loop, true)) Pose(C_HitMedium, 0.1f, false);
 		break;

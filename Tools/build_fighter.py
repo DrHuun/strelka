@@ -426,6 +426,10 @@ def build_pose(fn, k, plant='foot_l'):
         pelvis = arm.pose.bones['pelvis']
         pelvis.matrix = Matrix.Translation(anchor - arm.pose.bones[plant].matrix.translation) @ pelvis.matrix
         refresh()
+        if plant == 'foot_l':
+            # and it stays flat on the floor, exactly where the stance has it
+            reach_feet('l', STANCE_ANK)
+            leg_ik('l', STANCE_ANK['l'], STANCE_FOOT['l'], POLE['l'])
     return {pb.name: (pb.location.copy(), pb.rotation_quaternion.copy()) for pb in arm.pose.bones}
 
 
@@ -661,6 +665,18 @@ STANCE_CLIPS['Stance_Loop'] = [stance_pose(drop=0.012 * (0.5 - 0.5 * math.cos(2 
                                            lean=1.5 * math.sin(2 * math.pi * i / (count - 1))) for i in range(count)]
 count = 17
 STANCE_CLIPS['Stance_Step'] = [step_pose(i / (count - 1)) for i in range(count)]
+
+
+def side_pose(t):
+    """An in-place step to the fighter's right: the same shuffle, across instead of along."""
+    feet = {}
+    for side, phase in (('r', 0.0), ('l', 0.5)):
+        u = (t + phase) % 1.0
+        feet[side] = R * 0.07 * math.cos(2 * math.pi * u) + U * 0.05 * max(0.0, math.sin(2 * math.pi * (u - 0.5)))
+    return stance_pose(drop=0.03 + 0.012 * math.cos(4 * math.pi * t), feet=feet)
+
+
+STANCE_CLIPS['Stance_Side'] = [side_pose(i / (count - 1)) for i in range(count)]
 block = stance_pose(shift=-F * 0.03, lean=-5, head=8, arms=arms_block)
 STANCE_CLIPS['Stance_Block'] = tween([(0, STANCE), (2, block), (10, block)])
 CROUCH_FEET = {'l': -F * 0.03, 'r': F * 0.12}
@@ -799,6 +815,20 @@ STANCE_CLIPS['Throw_Hold'] = tween([(0, clinch), (4, clinch), (10, wrench)])
 caught = stance_pose(shift=F * 0.04, lean=10, head=14, yaw=8, arms=arms_pinned)
 bent = stance_pose(drop=0.22, shift=F * 0.16, lean=66, head=24, yaw=-25, arms=arms_dangle)
 STANCE_CLIPS['Thrown'] = tween([(0, caught), (4, caught), (10, bent)])
+# the second throw: a shove off the clinch; the thrown one goes over backwards
+def arms_shove():
+    for side, out in (('l', -R), ('r', R)):
+        aim('upperarm_' + side, F + U * 0.1 + out * 0.15)
+        aim('lowerarm_' + side, F + U * 0.05 - out * 0.05)
+
+
+load = stance_pose(drop=0.08, shift=-F * 0.03, lean=4, arms=arms_clinch)
+shove = stance_pose(drop=0.04, shift=F * 0.16, lean=22, head=-10, arms=arms_shove, feet={'l': F * 0.10, 'r': Vector((0, 0, 0))})
+STANCE_CLIPS['Throw_Hold2'] = tween([(0, clinch), (3, clinch), (6, load), (10, shove)])
+tipped = stance_pose(drop=0.10, shift=-F * 0.20, lean=-46, head=-24, yaw=10, arms=arms_hit_high,
+                     feet={'l': U * 0.10 - F * 0.05, 'r': Vector((0, 0, 0))})
+STANCE_CLIPS['Thrown2'] = tween([(0, caught), (6, caught), (10, tipped)])
+STANCE_CLIPS['Throw_End2'] = tween([(0, shove), (4, shove), (13, STANCE)])
 follow = stance_pose(drop=0.05, yaw=30, lean=14)
 STANCE_CLIPS['Throw_End'] = tween([(0, wrench), (4, wrench), (9, follow), (13, STANCE)])
 
