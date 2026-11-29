@@ -360,6 +360,14 @@ void AFighterActor::Pose(EClip Clip, float Seconds, bool bLoop, bool bReverse)
 	PoseAnim(Clips[Clip] ? Clips[Clip].Get() : Clips[C_Idle].Get(), Seconds, bLoop, bReverse);
 }
 
+bool AFighterActor::PoseNamed(const TCHAR* Name, float Seconds, bool bLoop, bool bReverse)
+{
+	UAnimSequence* Anim = NamedClip(Name);
+	if (!Anim) return false;
+	PoseAnim(Anim, Seconds, bLoop, bReverse);
+	return true;
+}
+
 void AFighterActor::PoseAnim(UAnimSequence* Anim, float Seconds, bool bLoop, bool bReverse)
 {
 	if (!Anim) return;
@@ -409,13 +417,15 @@ void AFighterActor::UpdateMannequin(const Fc::Fighter& F, int32 MatchFrame, cons
 	switch (F.State)
 	{
 	case Fc::St_Idle:
-		if (bFwd) Pose(C_WalkFwd, Loop, true);
-		else if (bBack) Pose(C_WalkBack, Loop, true, bRich); // у Quaternius шага назад нет — идём задом наперёд
-		else Pose(C_Idle, Loop, true);
+		// боевая стойка и шаги в ней; если таких клипов у модели нет — обычная ходьба
+		if (bFwd) { if (!PoseNamed(TEXT("Stance_Step"), Loop, true)) Pose(C_WalkFwd, Loop, true); }
+		else if (bBack) { if (!PoseNamed(TEXT("Stance_Step"), Loop, true, true)) Pose(C_WalkBack, Loop, true, bRich); }
+		else if (!PoseNamed(TEXT("Stance_Loop"), Loop, true)) Pose(C_Idle, Loop, true);
 		break;
 
 	case Fc::St_Crouch:
-		if (bRich) Pose(C_Crouch, Loop, true);
+		if (PoseNamed(TEXT("Stance_Crouch"), Loop, true)) {}
+		else if (bRich) Pose(C_Crouch, Loop, true);
 		else { Pose(C_Idle, Loop, true); ScaleZ = kSquash; }
 		break;
 
@@ -477,12 +487,24 @@ void AFighterActor::UpdateMannequin(const Fc::Fighter& F, int32 MatchFrame, cons
 		break;
 
 	case Fc::St_HitStun:
+	{
+		// реакция растянута на всё оглушение: к его концу боец снова в стойке
+		const TCHAR* Name = (IncomingLevel == Fc::Lv_Low) ? TEXT("Stance_HitLow") : (IncomingLevel == Fc::Lv_Mid) ? TEXT("Stance_HitMid") : TEXT("Stance_HitHigh");
+		UAnimSequence* Hit = NamedClip(Name);
+		// не меньше 8% клипа: поза удара видна уже на кадрах хитстопа, а не после него
+		const float Part = FMath::Max((float)F.StateFrame / (float)FMath::Max(F.StateFrame + F.Stun, 1), 0.08f);
+		if (Hit) PoseAnim(Hit, Hit->GetPlayLength() * Part, false);
+		else Pose(C_HitLight, 0.12f, false);
+		break;
+	}
+
 	case Fc::St_Thrown:
 		Pose(C_HitLight, 0.12f, false);
 		break;
 
 	case Fc::St_BlockStun:
-		if (bRich)
+		if (PoseNamed(F.Crouching ? TEXT("Stance_CrouchBlock") : TEXT("Stance_Block"), F.StateFrame * kFrame, false)) {}
+		else if (bRich)
 		{
 			if (F.Crouching) Pose(C_Crouch, Loop, true);
 			else Pose(C_Block, ClipLength(C_Block) * 0.4f, false);
@@ -503,7 +525,7 @@ void AFighterActor::UpdateMannequin(const Fc::Fighter& F, int32 MatchFrame, cons
 		break;
 
 	case Fc::St_Recover:
-		Pose(C_HitMedium, 0.1f, false);
+		if (!PoseNamed(TEXT("Stance_Loop"), Loop, true)) Pose(C_HitMedium, 0.1f, false);
 		break;
 
 	case Fc::St_Air:
@@ -529,7 +551,7 @@ void AFighterActor::UpdateMannequin(const Fc::Fighter& F, int32 MatchFrame, cons
 	}
 
 	default:
-		Pose(C_Idle, Loop, true);
+		if (!PoseNamed(TEXT("Stance_Loop"), Loop, true)) Pose(C_Idle, Loop, true);
 		break;
 	}
 

@@ -12,5 +12,5 @@ for NAME in ${1:-Male Female}; do
     if [ "$NAME" = "Male" ]; then STYLE=Hair_Buzzed; else STYLE=Hair_Buns; fi
     "$BLENDER" -b -P Tools/build_fighter.py -- "$BASE/Base Characters/Godot - UE/Superhero_${NAME}_FullBody.gltf" \
         "$UAL1" "$UAL2" Downloads/built "$NAME" "$HAIR/$STYLE.gltf" "$MOCAP" 2>&1 \
-        | grep -E "^(BODY|HAIR|CLIPS|MISSING|OWN|MOCAP|EXPORTED|PREVIEW)|Error|Traceback|  File "
+        | grep -E "^(BODY|HAIR|MISSING|OWN|MOCAP|STANCE|EXPORTED|PREVIEW)|Error|Traceback|  File "
 done

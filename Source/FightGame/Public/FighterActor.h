@@ -65,6 +65,14 @@ private:
 	/** Клип по имени из таблицы приёмов; грузится при первом обращении. nullptr — такого клипа у модели нет. */
 	UAnimSequence* NamedClip(const FString& Name);
 	void PoseAnim(UAnimSequence* Anim, float Seconds, bool bLoop, bool bReverse = false);
+	/** Клип по имени, если он есть у модели; false — клипа нет, показывать запасной. */
+	bool PoseNamed(const TCHAR* Name, float Seconds, bool bLoop, bool bReverse = false);
+
+public:
+	/** Уровень последнего удара соперника (Fc::ELevel) — по нему выбирается реакция: в голову, в корпус, по ногам. */
+	int32 IncomingLevel = 0;
+
+private:
 	void UpdateAccessories();
 	void ApplyPaint(bool bHitFlash);
 	/** Ставит позу: клип и время в нём. bLoop — по модулю длины клипа; bReverse — клип идёт задом наперёд. */

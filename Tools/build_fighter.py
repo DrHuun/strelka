@@ -179,6 +179,124 @@ def guard(side_scale=1.0):
         aim('lowerarm_' + side, U + F * 0.55 - out * 0.3 * side_scale)
 
 
+# ---------------------------------------------------------------- fighting stance
+# Everything a fighter does starts and ends here, not in the library's casual idle: left foot forward, knees
+# bent, body turned a little away, fists up. The feet are held on the floor by a two-bone leg solver, so a
+# strike does not make them jump.
+Z = Vector((0, 0, 1))
+X = Vector((1, 0, 0))
+IDLE_BASE = dict(BASE)
+
+
+def world_pos(name):
+    return arm.pose.bones[name].matrix.translation.copy()
+
+
+def aim_at(bone, child, direction):
+    """Point the line from a bone to its child along a world direction."""
+    pb = arm.pose.bones[bone]
+    m = pb.matrix.copy()
+    current = (arm.pose.bones[child].matrix.translation - m.translation).normalized()
+    q = current.rotation_difference(Vector(direction).normalized())
+    head = Matrix.Translation(m.translation)
+    pb.matrix = head @ q.to_matrix().to_4x4() @ head.inverted() @ m
+    refresh()
+
+
+def set_rot(bone, rot3):
+    pb = arm.pose.bones[bone]
+    m = rot3.to_4x4()
+    m.translation = pb.matrix.translation.copy()
+    pb.matrix = m
+    refresh()
+
+
+def pelvis_move(delta):
+    pelvis = arm.pose.bones['pelvis']
+    pelvis.matrix = Matrix.Translation(delta) @ pelvis.matrix
+    refresh()
+
+
+def snapshot():
+    return {pb.name: (pb.location.copy(), pb.rotation_quaternion.copy()) for pb in arm.pose.bones}
+
+
+_rb = arm.data.bones
+LEG = {side: ((_rb['calf_' + side].head_local - _rb['thigh_' + side].head_local).length,
+              (_rb['foot_' + side].head_local - _rb['calf_' + side].head_local).length) for side in 'lr'}
+
+
+def leg_ik(side, ankle, foot_rot=None, pole=None):
+    """Bend the leg so that the ankle is at the given point; the knee goes towards the pole direction."""
+    a, b = LEG[side]
+    hip = world_pos('thigh_' + side)
+    v = Vector(ankle) - hip
+    d = min(max(v.length, 1e-4), (a + b) * 0.999)
+    n = v.normalized()
+    x = (a * a - b * b + d * d) / (2 * d)
+    h = math.sqrt(max(a * a - x * x, 0.0))
+    pole = Vector(pole if pole is not None else F)
+    pole = pole - n * pole.dot(n)
+    pole.normalize()
+    knee = hip + n * x + pole * h
+    aim_at('thigh_' + side, 'calf_' + side, knee - hip)
+    aim_at('calf_' + side, 'foot_' + side, hip + n * d - world_pos('calf_' + side))
+    if foot_rot is not None:
+        set_rot('foot_' + side, foot_rot)
+
+
+def reach_feet(sides, targets):
+    """Lower the hips until the given feet can reach their targets."""
+    for _ in range(40):
+        if all((targets[side] - world_pos('thigh_' + side)).length <= sum(LEG[side]) * 0.985 for side in sides):
+            break
+        pelvis_move(Vector((0, 0, -0.01)))
+
+
+for pb in arm.pose.bones:
+    pb.matrix_basis = IDLE_BASE[pb.name]
+refresh()
+IDLE_PELVIS = world_pos('pelvis')
+_ank0 = {side: world_pos('foot_' + side) for side in 'lr'}
+_foot0 = {side: arm.pose.bones['foot_' + side].matrix.to_3x3().normalized() for side in 'lr'}
+STANCE_YAW = -30.0                                             # the chest turns to the right: left side leads
+STANCE_ANK = {'l': _ank0['l'] + F * 0.11, 'r': _ank0['r'] - F * 0.13 + R * 0.05}
+STANCE_FOOT = {'l': _foot0['l'], 'r': Matrix.Rotation(math.radians(-40), 3, 'Z') @ _foot0['r']}
+POLE = {'l': F - R * 0.15, 'r': F + R * 0.7}
+NO_STEP = {'l': Vector((0, 0, 0)), 'r': Vector((0, 0, 0))}
+
+
+def stance_arms():
+    aim('upperarm_l', -U * 0.9 + F * 0.42 - R * 0.2)          # the lead fist is out in front of the chin
+    aim('lowerarm_l', U * 0.95 + F * 0.42 + R * 0.15)
+    aim('upperarm_r', -U + F * 0.25 + R * 0.3)                  # the rear fist is by the cheek
+    aim('lowerarm_r', U + F * 0.4 - R * 0.35)
+
+
+def stance_pose(drop=0.0, shift=None, yaw=0.0, lean=0.0, head=0.0, arms=None, feet=None):
+    """The stance with variations: hips lower by `drop`, moved by `shift`, body turned and leaning, feet moved."""
+    for pb in arm.pose.bones:
+        pb.matrix_basis = IDLE_BASE[pb.name]
+    refresh()
+    turn('pelvis', Z, STANCE_YAW + yaw)
+    pelvis_move(Vector((0, 0, -0.07 - drop)) - F * 0.02 + (shift if shift is not None else Vector((0, 0, 0))))
+    turn('spine_01', X, 9 + lean)
+    turn('neck_01', Z, -(STANCE_YAW + yaw) * 0.8)              # the eyes stay on the opponent
+    if head:
+        turn('neck_01', X, head)
+    (arms or stance_arms)()
+    feet = feet or NO_STEP
+    targets = {side: STANCE_ANK[side] + feet[side] for side in 'lr'}
+    reach_feet('lr', targets)
+    for side in 'lr':
+        leg_ik(side, targets[side], STANCE_FOOT[side], POLE[side])
+    return snapshot()
+
+
+STANCE = stance_pose()
+BASE = {pb.name: pb.matrix_basis.copy() for pb in arm.pose.bones}   # from here on the base pose is the stance
+
+
 def pose_kick_mid(k):          # k: 0 chamber, 1 full extension
     turn('pelvis', Vector((1, 0, 0)), -6 - 8 * k)             # hips forward, shoulders back
     guard()
@@ -396,6 +514,11 @@ def retarget(clip, file, hit, before, after, striker):
     ends = [(src.matrix_world @ src.pose.bones[n].matrix).translation.copy()
             for n in (('lFoot', 'rFoot') if striker == 'foot' else (striker,))]
     forward = max(ends, key=lambda v: v.z) - ph
+    # a kick stands on one foot, a punch on both: those feet stay where the stance has them
+    if striker == 'foot':
+        locked = 'r' if ends[0].z > ends[1].z else 'l'
+    else:
+        locked = 'lr'
     turn_z = Matrix.Rotation(-math.pi / 2 - math.atan2(forward.y, forward.x), 3, 'Z')
 
     for pb in arm.pose.bones:
@@ -410,9 +533,12 @@ def retarget(clip, file, hit, before, after, striker):
         p, _ = hip_at(start + i)
         src_rots = {a: rot(src.matrix_world @ src.pose.bones[a].matrix) for a, _ in MOCAP_MAP}
         t = i / max(count - 1, 1)
-        drift = p0 + (p1 - p0) * t                      # the walk across the hall, taken out
-        offset = turn_z @ Vector((p.x - drift.x, p.y - drift.y, 0.0)) * scale
-        offset.z = (p.z - floor_z - stand) * scale      # how far the hips are below standing height
+        # where the hips are relative to the standing feet: that, not the walk across the hall, is kept
+        src_feet = [(src.matrix_world @ src.pose.bones[side + 'Foot'].matrix).translation for side in locked]
+        src_mid = sum(src_feet, Vector((0, 0, 0))) / len(src_feet)
+        dst_mid = sum((STANCE_ANK[side] for side in locked), Vector((0, 0, 0))) / len(locked)
+        offset = turn_z @ Vector((p.x - src_mid.x, p.y - src_mid.y, 0.0)) * scale
+        hips = Vector((dst_mid.x + offset.x, dst_mid.y + offset.y, IDLE_PELVIS.z + (p.z - floor_z - stand) * scale))
         for pb in arm.pose.bones:
             pb.matrix_basis = BASE[pb.name]
         refresh()
@@ -420,14 +546,20 @@ def retarget(clip, file, hit, before, after, striker):
             pb = arm.pose.bones[b]
             world = turn_z @ (src_rots[a] @ src_rest[a].inverted()) @ dst_rest[b]
             m = world.to_4x4()
-            m.translation = (base_pelvis + offset) if b == 'pelvis' else pb.matrix.translation.copy()
+            m.translation = hips if b == 'pelvis' else pb.matrix.translation.copy()
             pb.matrix = m
             refresh()
-        # the legs are not the same length as the performer's: put the standing foot back on the floor
-        pelvis = arm.pose.bones['pelvis']
-        low = min(arm.pose.bones[n].matrix.translation.z for n in ('foot_l', 'foot_r'))
-        pelvis.matrix = Matrix.Translation((0, 0, base_foot_z - low)) @ pelvis.matrix
-        refresh()
+        reach_feet(locked, STANCE_ANK)
+        for side in locked:
+            leg_ik(side, STANCE_ANK[side], STANCE_FOOT[side], POLE[side])
+        if len(locked) == 1:
+            # the kicking leg must not go through the floor on the way up and down
+            free = 'l' if locked == 'r' else 'r'
+            low = world_pos('foot_' + free).z - base_foot_z
+            if low < 0:
+                ank = world_pos('foot_' + free)
+                ank.z = base_foot_z
+                leg_ik(free, ank, None, POLE[free])
         # ease in and out of the idle stance
         weight = min(1.0, i / 5.0, (count - 1 - i) / 5.0)
         weight = weight * weight * (3 - 2 * weight)
@@ -446,6 +578,85 @@ def retarget(clip, file, hit, before, after, striker):
     print('MOCAP CLIP %s from %s: %d frames, hit at %.2f, scale %.4f, stand %.1f, hips %.1f..%.1f' % (
         clip, file, count, before / max(count - 1, 1), scale, stand, min(p0.z, p1.z), max(p0.z, p1.z)))
 
+
+# ---------------------------------------------------------------- stance clips: idle, steps, block, crouch, hits
+def blend(p, q, w):
+    out = {}
+    for name in p:
+        a, b = p[name][1], q[name][1].copy()
+        if a.dot(b) < 0:
+            b.negate()
+        out[name] = (p[name][0].lerp(q[name][0], w), a.slerp(b, w))
+    return out
+
+
+def tween(keys):
+    """keys: [(frame, pose)] -> one pose per frame, eased between the keys."""
+    frames = []
+    for (f0, p0), (f1, p1) in zip(keys, keys[1:]):
+        for f in range(f0, f1):
+            w = (f - f0) / (f1 - f0)
+            frames.append(blend(p0, p1, w * w * (3 - 2 * w)))
+    frames.append(keys[-1][1])
+    return frames
+
+
+def arms_block():
+    for side, out in (('l', -R), ('r', R)):                    # forearms upright in front of the face
+        aim('upperarm_' + side, -U * 0.55 + F * 0.8 + out * 0.12)
+        aim('lowerarm_' + side, U + F * 0.12 - out * 0.1)
+
+
+def arms_hit_high():
+    for side, out in (('l', -R), ('r', R)):                    # the guard is knocked open
+        aim('upperarm_' + side, -U * 0.9 + F * 0.15 + out * 0.6)
+        aim('lowerarm_' + side, U * 0.4 + F * 0.7 + out * 0.5)
+
+
+def arms_hit_mid():
+    for side, out in (('l', -R), ('r', R)):                    # the arms close over the stomach
+        aim('upperarm_' + side, -U + F * 0.2 + out * 0.2)
+        aim('lowerarm_' + side, F * 0.7 - U * 0.1 - out * 0.8)
+
+
+def step_pose(t):
+    """An in-place shuffle forward: the foot on the floor slides back, the other one is carried forward."""
+    feet = {}
+    for side, phase in (('l', 0.0), ('r', 0.5)):
+        u = (t + phase) % 1.0
+        along = 0.07 * math.cos(2 * math.pi * u)
+        lift = 0.05 * max(0.0, math.sin(2 * math.pi * (u - 0.5)))
+        feet[side] = F * along + U * lift
+    return stance_pose(drop=0.012 * math.cos(4 * math.pi * t), feet=feet)
+
+
+STANCE_CLIPS = {}
+count = 36
+STANCE_CLIPS['Stance_Loop'] = [stance_pose(drop=0.012 * (0.5 - 0.5 * math.cos(2 * math.pi * i / (count - 1))),
+                                           lean=1.5 * math.sin(2 * math.pi * i / (count - 1))) for i in range(count)]
+count = 17
+STANCE_CLIPS['Stance_Step'] = [step_pose(i / (count - 1)) for i in range(count)]
+block = stance_pose(shift=-F * 0.03, lean=-5, head=8, arms=arms_block)
+STANCE_CLIPS['Stance_Block'] = tween([(0, STANCE), (2, block), (10, block)])
+crouch = stance_pose(drop=0.36, lean=14, head=-10)
+STANCE_CLIPS['Stance_Crouch'] = [stance_pose(drop=0.36 + 0.008 * (0.5 - 0.5 * math.cos(2 * math.pi * i / 23)), lean=14, head=-10)
+                                 for i in range(24)]
+crouch_block = stance_pose(drop=0.36, lean=10, head=4, arms=arms_block)
+STANCE_CLIPS['Stance_CrouchBlock'] = tween([(0, crouch), (2, crouch_block), (10, crouch_block)])
+hit_high = stance_pose(shift=-F * 0.12, lean=-36, head=-38, yaw=14, arms=arms_hit_high)
+hit_high_out = stance_pose(shift=-F * 0.05, lean=-12, head=-10, yaw=6)
+STANCE_CLIPS['Stance_HitHigh'] = tween([(0, STANCE), (1, hit_high), (5, hit_high), (10, hit_high_out), (16, STANCE)])
+hit_mid = stance_pose(drop=0.10, shift=-F * 0.16, lean=38, head=20, arms=arms_hit_mid)
+hit_mid_out = stance_pose(drop=0.04, shift=-F * 0.07, lean=14, head=8)
+STANCE_CLIPS['Stance_HitMid'] = tween([(0, STANCE), (1, hit_mid), (6, hit_mid), (11, hit_mid_out), (17, STANCE)])
+hit_low = stance_pose(drop=0.10, shift=-F * 0.02, lean=16, head=6, feet={'l': -F * 0.16 + U * 0.07, 'r': Vector((0, 0, 0))})
+STANCE_CLIPS['Stance_HitLow'] = tween([(0, STANCE), (2, hit_low), (5, hit_low), (14, STANCE)])
+for clip, frames in STANCE_CLIPS.items():
+    write_action(clip, frames)
+    found.append(clip)
+    print('STANCE CLIP %s: %d frames' % (clip, len(frames)))
+for pb in arm.pose.bones:
+    pb.matrix_basis = BASE[pb.name]
 
 if MOCAP_DIR:
     for clip, (file, hit, before, after, striker) in MOCAP_CLIPS.items():
@@ -624,6 +835,14 @@ try:
         scene.frame_set(round(spec[2] * FPS / 30.0))
         scene.render.filepath = os.path.join(OUT, 'own', '%s_%s.png' % (NAME, clip))
         bpy.ops.render.render(write_still=True)
+    scene.render.resolution_x, scene.render.resolution_y = 420, 480
+    for clip, frames in STANCE_CLIPS.items():
+        use_action(bpy.data.actions[clip])
+        last = len(frames) - 1
+        for n in range(5):
+            scene.frame_set(round(last * n / 4))
+            scene.render.filepath = os.path.join(OUT, 'own', '%s_%s_%d.png' % (NAME, clip, n))
+            bpy.ops.render.render(write_still=True)
     # motion capture clips: five frames each, the middle one is the hit
     scene.render.resolution_x, scene.render.resolution_y = 420, 480
     for clip, hit_index in mocap_done.items():

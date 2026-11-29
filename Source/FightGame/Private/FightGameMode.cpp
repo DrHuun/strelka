@@ -869,6 +869,9 @@ void AFightGameMode::UpdateActors(float DeltaSeconds, bool bSnapCamera)
 		const bool bHitFlash = State.Hitstop > 0 && State.EventFrame >= State.Frame - 20 && State.EventAttacker == 1 - I
 			&& (State.EventResult == Fc::Hr_Hit || State.EventResult == Fc::Hr_Counter);
 		const FFightMoveRow* Row = (Move && Lib(I).Rows.IsValidIndex(F.MoveIdx)) ? &Lib(I).Rows[F.MoveIdx] : nullptr;
+		const Fc::Fighter& Other = State.F[1 - I];
+		const Fc::MoveSet& OtherSet = Lib(1 - I).Set;
+		if (Other.LastMoveIdx >= 0 && Other.LastMoveIdx < OtherSet.Num) Fighters[I]->IncomingLevel = OtherSet.Moves[Other.LastMoveIdx].Level;
 		Fighters[I]->UpdateFromState(F, State.Frame, Move, bHitFlash, Row ? &Row->Clip : nullptr, Row ? Row->ClipHit : 0);
 	}
 
@@ -1227,6 +1230,16 @@ void AFightGameMode::TickDemo()
 		FScreenshotRequest::RequestScreenshot(File, true, false);
 		UE_LOG(LogFight, Display, TEXT("Демо: снимок %s (кадр симуляции %d, игрок 2: %s, здоровье %d)"), *File, State.Frame, StateName(State.F[1].State), State.F[1].Health);
 		++NextShot;
+	}
+	// -FightDemoFrom=A -FightDemoTo=B: a strip of shots, every second frame, to look at the motion
+	int32 StripFrom = 0, StripTo = 0;
+	if (FParse::Value(FCommandLine::Get(), TEXT("FightDemoFrom="), StripFrom) && FParse::Value(FCommandLine::Get(), TEXT("FightDemoTo="), StripTo))
+	{
+		if (DemoFrame >= StripFrom && DemoFrame <= StripTo && (DemoFrame % 2) == 0)
+		{
+			FScreenshotRequest::RequestScreenshot(FPaths::ProjectSavedDir() / TEXT("Demo") / FString::Printf(TEXT("strip_%04d.png"), DemoFrame), false, false);
+		}
+		if (DemoFrame > StripTo + 2) FPlatformMisc::RequestExit(false);
 	}
 	if (DemoFrame > 1060)
 	{
